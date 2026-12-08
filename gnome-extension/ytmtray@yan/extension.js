@@ -65,6 +65,16 @@ class YtmIndicator extends PanelMenu.Button {
             () => this._update(),
             () => this._update());
 
+        // janela nova (app abrindo): esconde, posiciona e só então mostra
+        this._winCreatedId = global.display.connect('window-created', (_d, win) => {
+            if (!this._isOurs(win))
+                return;
+            const actor = win.get_compositor_private();
+            if (actor)
+                actor.opacity = 0;
+            this._placeWindow(win);
+        });
+
         this._timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1000, () => {
             this._update();
             return GLib.SOURCE_CONTINUE;
@@ -102,6 +112,7 @@ class YtmIndicator extends PanelMenu.Button {
                 const button = event.get_button();
                 console.error(`[ytmtray-ext] clique botao=${button}`);
                 if (button === Clutter.BUTTON_PRIMARY) {
+                    this._hidePopupUntilPlaced();
                     this._activateApp();
                     this._placePopup();
                     return Clutter.EVENT_STOP;
@@ -227,33 +238,55 @@ class YtmIndicator extends PanelMenu.Button {
 
     // A janela do GTK não consegue se posicionar no Wayland; quem move é o
     // compositor, via extensão. Isso deixa o popup logo abaixo do ícone.
+    _isOurs(win) {
+        const cls = (win.get_wm_class() || '').toLowerCase();
+        const appId = (win.get_gtk_application_id?.() || '').toLowerCase();
+        return cls.includes('ytmtray') || appId === APP;
+    }
+
     _findPopupWindow() {
-        const wins = global.get_window_actors().map(a => a.meta_window);
-        for (const win of wins) {
-            const cls = (win.get_wm_class() || '').toLowerCase();
-            const appId = (win.get_gtk_application_id?.() || '').toLowerCase();
-            if (cls.includes('ytmtray') || appId === APP)
-                return win;
+        for (const actor of global.get_window_actors()) {
+            if (this._isOurs(actor.meta_window))
+                return actor.meta_window;
         }
         return null;
     }
 
-    _placePopup(tries = 12) {
-        const win = this._findPopupWindow();
-        if (!win || !win.get_compositor_private()) {
-            if (tries > 0) {
-                GLib.timeout_add(GLib.PRIORITY_DEFAULT, 100, () => {
-                    this._placePopup(tries - 1);
-                    return GLib.SOURCE_REMOVE;
-                });
-            }
-            return;
-        }
+    // Esconde até estar posicionada: sem isso a janela pisca no centro antes
+    // de saltar para baixo do ícone.
+    _hidePopupUntilPlaced() {
+        const actor = this._findPopupWindow()?.get_compositor_private();
+        if (actor)
+            actor.opacity = 0;
+    }
+
+    _placeWindow(win) {
+        const actor = win?.get_compositor_private();
+        if (!actor)
+            return false;
         const [ix, iy] = this.get_transformed_position();
-        const x = Math.max(0, Math.round(ix + this.width - POPUP_W));
-        const y = Math.max(0, Math.round(iy + this.height + POPUP_GAP));
+        const mon = Main.layoutManager.primaryMonitor;
+        // alinha a borda esquerda do popup com o ícone; se passar, encosta na tela
+        const x = Math.min(
+            Math.max(mon.x + 4, Math.round(ix - 8)),
+            mon.x + mon.width - POPUP_W - 4);
+        const y = Math.max(mon.y, Math.round(iy + this.height + POPUP_GAP));
         win.move_frame(true, x, y);
+        actor.opacity = 255;
         console.error(`[ytmtray-ext] popup ${x},${y} icone ${ix},${iy}`);
+        return true;
+    }
+
+    _placePopup(tries = 100) {
+        const win = this._findPopupWindow();
+        if (win && this._placeWindow(win))
+            return;
+        if (tries > 0) {
+            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, () => {
+                this._placePopup(tries - 1);
+                return GLib.SOURCE_REMOVE;
+            });
+        }
     }
 
     _quitApp() {
@@ -326,6 +359,10 @@ class YtmIndicator extends PanelMenu.Button {
             Gio.bus_unwatch_name(this._watcherId);
             this._watcherId = 0;
         }
+        if (this._winCreatedId) {
+            global.display.disconnect(this._winCreatedId);
+            this._winCreatedId = 0;
+        }
         this._polling = false;
         super.destroy();
     }
@@ -336,7 +373,8 @@ export default class YtmTrayExtension extends Extension {
         console.error(`[ytmtray-ext] v5 enable uuid=${this.uuid}`);
         this._indicator?.destroy();
         this._indicator = new YtmIndicator();
-        Main.panel.addToStatusArea(this.uuid, this._indicator, 0, 'right');
+        // mesmo lugar do MediaLine: caixa da esquerda, depois do app menu
+        Main.panel.addToStatusArea(this.uuid, this._indicator, 1, 'left');
         const added = !!Main.panel.statusArea[this.uuid];
         console.error(`[ytmtray-ext] no painel: ${added}`);
     }
