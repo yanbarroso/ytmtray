@@ -68,8 +68,12 @@ class Backend(GObject.Object):
         self.yt = None
         self.auth = False
         self.queue: list[Track] = []
+        self.index = -1
         self._mpv = None
         self._lock = threading.Lock()
+        self._streams: dict[str, tuple[str, str]] = {}  # video_id -> (url, user-agent)
+        self._inflight: set[str] = set()
+        self._generation = 0
         # cache para a thread do MPRIS (evita tocar no mpv fora da thread principal)
         self.snapshot = {
             "title": "",
@@ -210,10 +214,7 @@ class Backend(GObject.Object):
 
     @property
     def current_index(self) -> int:
-        if not self._mpv:
-            return -1
-        pos = self._mpv.playlist_pos
-        return -1 if pos is None else int(pos)
+        return self.index
 
     @property
     def current(self) -> Track | None:
@@ -232,43 +233,50 @@ class Backend(GObject.Object):
     # comandos
     def play_now(self, track: Track):
         self.queue = [track]
+        self.index = 0
         self.emit("queue-changed")
-        self._mpv_play(track.url, index=0)
+        self._play_index(0)
 
     def set_queue(self, tracks: list[Track], start: int = 0):
         self.queue = list(tracks)
-        self.emit("queue-changed")
         if not tracks:
+            self.index = -1
+            self.emit("queue-changed")
             return
-        with self._lock:
-            self.mpv.command("playlist-clear")
-            for t in tracks:
-                self.mpv.loadfile(t.url, "append")
-            self.mpv.playlist_pos = max(0, min(start, len(tracks) - 1))
+        self.index = max(0, min(start, len(tracks) - 1))
+        self.emit("queue-changed")
+        self._play_index(self.index)
 
     def enqueue(self, track: Track):
         if not self.queue:
             self.play_now(track)
             return
         self.queue.append(track)
-        self.mpv.loadfile(track.url, "append")
         self.emit("queue-changed")
+        self.prefetch(self.queue[self.index + 1 : self.index + 3])
 
     def remove(self, index: int):
         if not (0 <= index < len(self.queue)):
             return
         self.queue.pop(index)
-        if self._mpv:
-            self.mpv.command("playlist-remove", index)
+        if index < self.index:
+            self.index -= 1
+        elif index == self.index:
+            self.index = min(index, len(self.queue) - 1)
         self.emit("queue-changed")
 
     def move(self, src: int, dst: int):
         n = len(self.queue)
         if not (0 <= src < n and 0 <= dst < n) or src == dst:
             return
-        self.queue.insert(dst, self.queue.pop(src))
-        if self._mpv:
-            self.mpv.command("playlist-move", src, dst)
+        track = self.queue.pop(src)
+        self.queue.insert(dst, track)
+        if src == self.index:
+            self.index = dst
+        elif src < self.index <= dst:
+            self.index -= 1
+        elif dst <= self.index < src:
+            self.index += 1
         self.emit("queue-changed")
 
     def toggle(self):
@@ -276,19 +284,84 @@ class Backend(GObject.Object):
             self._mpv.pause = not self._mpv.pause
 
     def next(self):
-        if self._mpv:
-            self._mpv.command("playlist-next", "force")
+        if self.index + 1 < len(self.queue):
+            self.index += 1
+            self.emit("queue-changed")
+            self._play_index(self.index)
 
     def previous(self):
-        if self._mpv:
-            self._mpv.command("playlist-prev", "force")
+        if self.index > 0:
+            self.index -= 1
+            self.emit("queue-changed")
+            self._play_index(self.index)
 
     def seek(self, seconds: float):
         if self._mpv:
             self._mpv.time_pos = max(0.0, seconds)
 
-    def _mpv_play(self, url: str, index: int = 0):
+    # ---------- resolução de stream (yt-dlp) em background ----------
+
+    def _resolve(self, track: Track) -> tuple[str, str] | None:
+        try:
+            import yt_dlp
+
+            with yt_dlp.YoutubeDL(
+                {"quiet": True, "no_warnings": True, "format": "bestaudio/best"}
+            ) as ydl:
+                info = ydl.extract_info(track.url, download=False)
+            headers = info.get("http_headers") or {}
+            return info["url"], headers.get("User-Agent", "")
+        except Exception as exc:
+            GObject.idle_add(self.emit, "error", f"resolve: {type(exc).__name__}")
+            return None
+
+    def prefetch(self, tracks):
+        """Resolve URLs em background para tocar sem espera."""
+        for track in tracks:
+            if not track or track.video_id in self._streams or track.video_id in self._inflight:
+                continue
+            self._inflight.add(track.video_id)
+
+            def work(t=track):
+                result = self._resolve(t)
+                if result:
+                    self._streams[t.video_id] = result
+                self._inflight.discard(t.video_id)
+
+            threading.Thread(target=work, daemon=True).start()
+
+    def _play_index(self, index: int):
+        if not (0 <= index < len(self.queue)):
+            return
+        track = self.queue[index]
+        self._generation += 1
+        generation = self._generation
+
+        cached = self._streams.get(track.video_id)
+        if cached:
+            self._start_stream(cached, track)
+            self.prefetch(self.queue[index + 1 : index + 3])
+            return
+
+        def work():
+            result = self._resolve(track)
+            if not result:
+                return
+            self._streams[track.video_id] = result
+
+            def apply():
+                if generation == self._generation:
+                    self._start_stream(result, track)
+                    self.prefetch(self.queue[self.index + 1 : self.index + 3])
+                return False
+
+            GObject.idle_add(apply)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _start_stream(self, stream, track: Track):
+        url, user_agent = stream
         with self._lock:
-            self.mpv.command("playlist-clear")
-            self.mpv.loadfile(url, "append")
-            self.mpv.playlist_pos = index
+            if user_agent:
+                self.mpv.http_header_fields = f"User-Agent: {user_agent}"
+            self.mpv.loadfile(url, "replace")

@@ -218,6 +218,7 @@ class Popup(Gtk.Window):
 
     def _show_tracks(self, tracks):
         self._clear(self.search_list)
+        self.backend.prefetch(tracks[:2])  # 1o clique toca quase na hora
         if not tracks:
             self._empty(self.search_list, "Nada encontrado")
             return
