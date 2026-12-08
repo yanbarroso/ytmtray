@@ -43,6 +43,7 @@ class Application(Adw.Application):
         self._popup = None
         self._tray = None
         self._autoplay_query = None
+        self._start_hidden = False
 
     def do_activate(self):
         if self._popup is None:
@@ -59,7 +60,9 @@ class Application(Adw.Application):
             mpris.start(self.backend, self)
             self.hold()  # mantém vivo sem janela visível
             GLib.timeout_add(500, self._refresh_snapshot)
-            self._popup.show_popup()
+            # autostart usa --hidden: o painel abre com o primeiro clique
+            if not self._start_hidden:
+                self._popup.show_popup()
             if self._autoplay_query:
                 self._autoplay(self._autoplay_query)
         else:
@@ -78,26 +81,32 @@ class Application(Adw.Application):
         return True
 
 
-def _split_args(argv: list[str]) -> tuple[list[str], str | None]:
-    """Separa --play "termo" (nosso) dos argumentos que o Gtk.Application aceita."""
+def _split_args(argv: list[str]) -> tuple[list[str], str | None, bool]:
+    """Separa --play "termo" e --hidden dos argumentos do Gtk.Application."""
     args = [argv[0]]
     query = None
+    hidden = False
     i = 1
     while i < len(argv):
         if argv[i] == "--play" and i + 1 < len(argv):
             query = argv[i + 1]
             i += 2
             continue
+        if argv[i] == "--hidden":
+            hidden = True
+            i += 1
+            continue
         args.append(argv[i])
         i += 1
-    return args, query
+    return args, query, hidden
 
 
 def main(argv=None):
     apply_gtk_theme()
-    args, query = _split_args(list(argv if argv is not None else sys.argv))
+    args, query, hidden = _split_args(list(argv if argv is not None else sys.argv))
     app = Application()
     app._autoplay_query = query
+    app._start_hidden = hidden
     return app.run(args)
 
 

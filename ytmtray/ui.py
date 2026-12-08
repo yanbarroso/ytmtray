@@ -152,7 +152,8 @@ class Popup(Gtk.Window):
         self.volume.set_draw_value(False)
         self.volume.set_hexpand(True)
         self.volume.set_value(self.backend.volume)
-        self.volume.connect("value-changed", lambda s: setattr(self.backend, "volume", int(s.get_value())))
+        # change-value só dispara em ação do usuário (set_value programático não)
+        self.volume.connect("change-value", self._on_volume)
         vol.append(self.volume)
         box.append(vol)
         return box
@@ -366,7 +367,14 @@ class Popup(Gtk.Window):
         icon = "media-playback-pause-symbolic" if b.playing else "media-playback-start-symbolic"
         if self.play_btn.get_icon_name() != icon:
             self.play_btn.set_icon_name(icon)
+        # volume é um só (stream do PipeWire): reflete scroll e Configurações > Som
+        if int(self.volume.get_value()) != b.volume:
+            self.volume.set_value(b.volume)
         return True
+
+    def _on_volume(self, _scale, _scroll, value):
+        self.backend.volume = int(value)
+        return False
 
     def _set_cover(self, data, video_id):
         if self._cover_for != video_id:

@@ -18,6 +18,8 @@ const PLAYER_IFACE = 'org.mpris.MediaPlayer2.Player';
 const APP = 'dev.yan.ytmtray';
 const APP_PATH = '/dev/yan/ytmtray';
 const MAX_TITLE = 60;
+const POPUP_W = 360;
+const POPUP_GAP = 4;
 
 const YtmIndicator = GObject.registerClass(
 class YtmIndicator extends PanelMenu.Button {
@@ -101,6 +103,7 @@ class YtmIndicator extends PanelMenu.Button {
                 console.error(`[ytmtray-ext] clique botao=${button}`);
                 if (button === Clutter.BUTTON_PRIMARY) {
                     this._activateApp();
+                    this._placePopup();
                     return Clutter.EVENT_STOP;
                 }
                 if (button === Clutter.BUTTON_MIDDLE) {
@@ -220,6 +223,37 @@ class YtmIndicator extends PanelMenu.Button {
             APP, APP_PATH, 'org.freedesktop.Application', 'Activate',
             new GLib.Variant('(a{sv})', [{}]), null, Gio.DBusCallFlags.NONE, -1,
             null, null);
+    }
+
+    // A janela do GTK não consegue se posicionar no Wayland; quem move é o
+    // compositor, via extensão. Isso deixa o popup logo abaixo do ícone.
+    _findPopupWindow() {
+        const wins = global.get_window_actors().map(a => a.meta_window);
+        for (const win of wins) {
+            const cls = (win.get_wm_class() || '').toLowerCase();
+            const appId = (win.get_gtk_application_id?.() || '').toLowerCase();
+            if (cls.includes('ytmtray') || appId === APP)
+                return win;
+        }
+        return null;
+    }
+
+    _placePopup(tries = 12) {
+        const win = this._findPopupWindow();
+        if (!win || !win.get_compositor_private()) {
+            if (tries > 0) {
+                GLib.timeout_add(GLib.PRIORITY_DEFAULT, 100, () => {
+                    this._placePopup(tries - 1);
+                    return GLib.SOURCE_REMOVE;
+                });
+            }
+            return;
+        }
+        const [ix, iy] = this.get_transformed_position();
+        const x = Math.max(0, Math.round(ix + this.width - POPUP_W));
+        const y = Math.max(0, Math.round(iy + this.height + POPUP_GAP));
+        win.move_frame(true, x, y);
+        console.error(`[ytmtray-ext] popup ${x},${y} icone ${ix},${iy}`);
     }
 
     _quitApp() {

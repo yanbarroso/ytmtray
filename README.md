@@ -16,11 +16,14 @@ MPRIS integrado (teclas de mídia e widget "Tocando agora" do GNOME).
 
 ## Limitações conhecidas
 
-1. **GNOME/Mutter não suporta layer shell**, então o popup abre como janela
-   flutuante (o compositor decide a posição), não ancorado no ícone da bandeja.
-   O código detecta compositores que suportam (wlr-layer-shell) e ancora lá.
-   Ancoragem no painel do GNOME exige extensão Shell (fase 2).
-2. O slider de volume controla o volume **do app** (mpv), não o volume master.
+1. **GNOME/Mutter não suporta layer shell**, então o popup não consegue se
+   posicionar sozinho. A extensão move a janela para logo abaixo do ícone com
+   `Meta.Window.move_frame` (efeito de dropdown). Sem a extensão, o compositor
+   decide a posição. Em compositores com wlr-layer-shell o app ancora direto.
+2. O volume é um só: o stream do app no PipeWire (o mesmo slider de
+   Configurações → Som → Aplicativos). O mpv fica em 100% e quem atenua é o
+   stream via Gvc, então popup, scroll no ícone, MPRIS e o slider do sistema
+   mostram o mesmo valor.
 3. A fila mostra o que foi enfileirado a partir da busca/playlist; playlists da
    biblioteca exigem login (abaixo).
 4. YouTube exige **PO token**: o mpv é configurado para usar o `yt-dlp` do venv,
@@ -96,7 +99,7 @@ capa do álbum + "título · artista", ícone play/pause, e:
 
 - clique esquerdo: abre o popup GTK (busca, fila, playlists, volume, seek)
 - clique do meio: play/pause
-- scroll: volume do app
+- scroll: volume do app, com o OSD de volume do GNOME (igual ao MediaLine)
 - clique direito: menu (abrir, tocar/pausar, próxima, anterior, sair)
 
 Instalação (symlink para o repo):
@@ -118,7 +121,9 @@ use um: `gnome-extensions disable medialine@funinkina.co.in`.
 ## 8. Integração com o desktop
 
 - `.desktop`: `~/.local/share/applications/dev.yan.ytmtray.desktop`
-- Autostart: `~/.config/autostart/ytmtray.desktop` (apague para desativar)
+- Autostart: `~/.config/autostart/ytmtray.desktop` (apague para desativar).
+  Usa `run.sh --hidden` para o popup não abrir sozinho no login; o primeiro
+  clique no ícone abre.
 - Atalho que alterna o popup: **Super+Shift+Y** (custom keybinding
   `ytmtray toggle`). Mude em Configurações → Teclado → Atalhos personalizados.
 
