@@ -1,0 +1,294 @@
+"""Backend: ytmusicapi (busca, playlists) + mpv (audio e fila).
+
+Nada aqui bloqueia a UI: rede e mpv rodam em threads e o resultado volta
+para a thread principal por GObject signals (que o GTK já despacha no loop).
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import threading
+import urllib.request
+from dataclasses import dataclass
+
+from gi.repository import GObject
+
+CONFIG_DIR = os.path.expanduser(
+    os.environ.get("YTMTRAY_CONFIG", "~/.config/ytmtray")
+)
+BROWSER_JSON = os.path.join(CONFIG_DIR, "browser.json")
+
+
+def _ytdlp_path() -> str:
+    """yt-dlp do venv (com plugin de PO token) ou o do PATH."""
+    candidate = os.path.join(os.path.dirname(sys.executable), "yt-dlp")
+    return candidate if os.path.exists(candidate) else "yt-dlp"
+
+
+@dataclass
+class Track:
+    video_id: str
+    title: str
+    artist: str = ""
+    album: str = ""
+    duration: int = 0
+    thumbnail: str = ""
+
+    @property
+    def url(self) -> str:
+        return f"https://music.youtube.com/watch?v={self.video_id}"
+
+
+def _track_from_api(item: dict) -> Track:
+    artists = item.get("artists") or []
+    artist = ", ".join(a.get("name", "") for a in artists if isinstance(a, dict))
+    thumbs = item.get("thumbnails") or []
+    thumb = thumbs[-1]["url"] if thumbs else ""
+    return Track(
+        video_id=item.get("videoId", ""),
+        title=item.get("title", "?"),
+        artist=artist,
+        album=(item.get("album") or {}).get("name", "")
+        if isinstance(item.get("album"), dict)
+        else (item.get("album") or ""),
+        duration=int(item.get("duration_seconds") or 0),
+        thumbnail=thumb,
+    )
+
+
+class Backend(GObject.Object):
+    __gsignals__ = {
+        "queue-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
+        "error": (GObject.SignalFlags.RUN_FIRST, None, (str,)),
+    }
+
+    def __init__(self):
+        super().__init__()
+        self.yt = None
+        self.auth = False
+        self.queue: list[Track] = []
+        self._mpv = None
+        self._lock = threading.Lock()
+        # cache para a thread do MPRIS (evita tocar no mpv fora da thread principal)
+        self.snapshot = {
+            "title": "",
+            "artist": "",
+            "album": "",
+            "video_id": "",
+            "duration": 0.0,
+            "position": 0.0,
+            "playing": False,
+            "art": "",
+        }
+
+    def update_snapshot(self):
+        track = self.current
+        self.snapshot.update(
+            title=track.title if track else "",
+            artist=track.artist if track else "",
+            album=track.album if track else "",
+            video_id=track.video_id if track else "",
+            duration=self.duration,
+            position=self.time_pos,
+            playing=self.playing,
+        )
+
+    def set_art(self, path: str):
+        self.snapshot["art"] = path
+
+    # ---------- ytmusicapi ----------
+
+    def _ensure_yt(self):
+        if self.yt is None:
+            from ytmusicapi import YTMusic
+
+            if os.path.exists(BROWSER_JSON):
+                self.yt = YTMusic(BROWSER_JSON)
+                self.auth = True
+            else:
+                self.yt = YTMusic()
+                self.auth = False
+        return self.yt
+
+    def _async(self, fn, *args, done=None):
+        def run():
+            try:
+                result = fn(*args)
+            except Exception as exc:  # rede, parse, auth expirada
+                GObject.idle_add(self.emit, "error", f"{type(exc).__name__}: {exc}")
+                return
+            if done:
+                GObject.idle_add(done, result)
+
+        threading.Thread(target=run, daemon=True).start()
+
+    def search(self, query: str, done, filter_: str = "songs"):
+        """done(list[Track]) na thread principal."""
+
+        def work():
+            res = self._ensure_yt().search(query, filter=filter_, limit=20)
+            return [_track_from_api(i) for i in res if i.get("videoId")]
+
+        self._async(work, done=done)
+
+    def search_playlists(self, query: str, done):
+        def work():
+            res = self._ensure_yt().search(query, filter="playlists", limit=20)
+            out = []
+            for i in res:
+                browse = i.get("browseId") or ""
+                if browse.startswith("VL"):
+                    out.append((i.get("title", "?"), browse, i.get("author", "")))
+            return out
+
+        self._async(work, done=done)
+
+    def library_playlists(self, done):
+        def work():
+            out = []
+            for p in self._ensure_yt().get_library_playlists(limit=50):
+                pid = p.get("playlistId") or ""
+                if pid:
+                    out.append((p.get("title", "?"), pid, str(p.get("count") or "")))
+            return out
+
+        self._async(work, done=done)
+
+    def playlist_tracks(self, playlist_id, done):
+        def work():
+            pl = self._ensure_yt().get_playlist(playlist_id, limit=200)
+            return [_track_from_api(t) for t in pl.get("tracks", []) if t.get("videoId")]
+
+        self._async(work, done=done)
+
+    def fetch_bytes(self, url: str, done):
+        def work():
+            with urllib.request.urlopen(url, timeout=15) as resp:
+                return resp.read()
+
+        self._async(work, done=done)
+
+    # ---------- mpv ----------
+
+    @property
+    def mpv(self):
+        if self._mpv is None:
+            import mpv
+
+            self._mpv = mpv.MPV(
+                ytdl=True,
+                video=False,
+                audio_display="no",
+                idle=True,
+                ytdl_format="bestaudio/best",
+                cache="yes",
+                volume=70,
+                audio_client_name="ytmtray",
+                # YouTube exige PO token: o yt-dlp do venv tem o plugin
+                # bgutil-ytdlp-pot-provider; o do PATH (apt) não tem.
+                script_opts=f"ytdl_hook-ytdl_path={_ytdlp_path()}",
+            )
+        return self._mpv
+
+    # estado lido pela UI
+    @property
+    def playing(self) -> bool:
+        return bool(self._mpv and not self._mpv.pause and self.current_index >= 0)
+
+    @property
+    def paused(self) -> bool:
+        return bool(self._mpv and self._mpv.pause)
+
+    @property
+    def time_pos(self) -> float:
+        return float(self._mpv.time_pos or 0.0) if self._mpv else 0.0
+
+    @property
+    def duration(self) -> float:
+        return float(self._mpv.duration or 0.0) if self._mpv else 0.0
+
+    @property
+    def current_index(self) -> int:
+        if not self._mpv:
+            return -1
+        pos = self._mpv.playlist_pos
+        return -1 if pos is None else int(pos)
+
+    @property
+    def current(self) -> Track | None:
+        i = self.current_index
+        return self.queue[i] if 0 <= i < len(self.queue) else None
+
+    @property
+    def volume(self) -> int:
+        return int(self._mpv.volume or 0) if self._mpv else 70
+
+    @volume.setter
+    def volume(self, value: int):
+        if self._mpv:
+            self._mpv.volume = max(0, min(130, int(value)))
+
+    # comandos
+    def play_now(self, track: Track):
+        self.queue = [track]
+        self.emit("queue-changed")
+        self._mpv_play(track.url, index=0)
+
+    def set_queue(self, tracks: list[Track], start: int = 0):
+        self.queue = list(tracks)
+        self.emit("queue-changed")
+        if not tracks:
+            return
+        with self._lock:
+            self.mpv.command("playlist-clear")
+            for t in tracks:
+                self.mpv.loadfile(t.url, "append")
+            self.mpv.playlist_pos = max(0, min(start, len(tracks) - 1))
+
+    def enqueue(self, track: Track):
+        if not self.queue:
+            self.play_now(track)
+            return
+        self.queue.append(track)
+        self.mpv.loadfile(track.url, "append")
+        self.emit("queue-changed")
+
+    def remove(self, index: int):
+        if not (0 <= index < len(self.queue)):
+            return
+        self.queue.pop(index)
+        if self._mpv:
+            self.mpv.command("playlist-remove", index)
+        self.emit("queue-changed")
+
+    def move(self, src: int, dst: int):
+        n = len(self.queue)
+        if not (0 <= src < n and 0 <= dst < n) or src == dst:
+            return
+        self.queue.insert(dst, self.queue.pop(src))
+        if self._mpv:
+            self.mpv.command("playlist-move", src, dst)
+        self.emit("queue-changed")
+
+    def toggle(self):
+        if self._mpv:
+            self._mpv.pause = not self._mpv.pause
+
+    def next(self):
+        if self._mpv:
+            self._mpv.command("playlist-next", "force")
+
+    def previous(self):
+        if self._mpv:
+            self._mpv.command("playlist-prev", "force")
+
+    def seek(self, seconds: float):
+        if self._mpv:
+            self._mpv.time_pos = max(0.0, seconds)
+
+    def _mpv_play(self, url: str, index: int = 0):
+        with self._lock:
+            self.mpv.command("playlist-clear")
+            self.mpv.loadfile(url, "append")
+            self.mpv.playlist_pos = index

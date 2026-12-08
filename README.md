@@ -1,0 +1,124 @@
+# ytmtray
+
+Player leve de YouTube Music para Ubuntu/GNOME: ícone na bandeja, popup compacto
+(GTK4 + libadwaita) e áudio pelo mpv (libmpv, sem Electron, sem WebView).
+
+Popup: busca, playlists, fila, capa, progresso com seek, volume e controles.
+MPRIS integrado (teclas de mídia e widget "Tocando agora" do GNOME).
+
+## Estado / medições
+
+- Ubuntu 26.04, GNOME 50.1, Wayland, tema `Yaru-dark`.
+- RSS em execução com música tocando: **~100 MB** (pico observado 156 MB).
+  Sem processo mpv separado: `libmpv` roda dentro do processo Python.
+- Ícone na bandeja via StatusNotifierItem (`trayer`), extensão
+  `ubuntu-appindicators` do Ubuntu.
+
+## Limitações conhecidas
+
+1. **GNOME/Mutter não suporta layer shell**, então o popup abre como janela
+   flutuante (o compositor decide a posição), não ancorado no ícone da bandeja.
+   O código detecta compositores que suportam (wlr-layer-shell) e ancora lá.
+   Ancoragem no painel do GNOME exige extensão Shell (fase 2).
+2. O slider de volume controla o volume **do app** (mpv), não o volume master.
+3. A fila mostra o que foi enfileirado a partir da busca/playlist; playlists da
+   biblioteca exigem login (abaixo).
+4. YouTube exige **PO token**: o mpv é configurado para usar o `yt-dlp` do venv,
+   que precisa do plugin `bgutil-ytdlp-pot-provider` (passo 3).
+
+## 1. Dependências do sistema
+
+```bash
+sudo apt install python3-gi gir1.2-gtk-4.0 gir1.2-adw-1 mpv libmpv2 yt-dlp \
+                 python3-venv gir1.2-ayatanaappindicator3-0.1 \
+                 gir1.2-gtk4layershell-1.0 libgtk4-layer-shell0
+```
+
+`yt-dlp` do apt existe só como fallback; o app usa o do venv (ver abaixo).
+
+## 2. Python (venv com system-site-packages, para enxergar PyGObject)
+
+```bash
+cd ~/projects/pessoal/ytmtray
+python3 -m venv --system-site-packages .venv
+.venv/bin/pip install -r requirements.txt
+```
+
+## 3. PO token (obrigatório para tocar no YouTube atual)
+
+```bash
+git clone --depth 1 --branch 2.0.2 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git ~/bgutil-ytdlp-pot-provider
+cd ~/bgutil-ytdlp-pot-provider/server && npm ci && npx tsc
+```
+
+O plugin Python (`bgutil-ytdlp-pot-provider`) já vem no `requirements.txt`.
+O `backend.py` aponta o mpv para `.venv/bin/yt-dlp` e o plugin funciona no modo
+script (usa `node` do PATH).
+
+Atualizar depois: `.venv/bin/pip install -U yt-dlp`.
+
+## 4. Rodar
+
+```bash
+./run.sh            # abre o popup
+./run.sh            # segunda chamada apenas alterna (instância única)
+./run.sh --play "taylor swift wildest dreams"   # smoke test: toca o 1º resultado
+```
+
+## 5. Login (playlists / biblioteca)
+
+```bash
+.venv/bin/python -m ytmtray.auth
+```
+
+Cole os *request headers* de uma requisição autenticada do `music.youtube.com`
+(DevTools → Network → qualquer `POST /youtubei/v1/...` → *Copy request headers*),
+finalize com Ctrl+D. O arquivo vai para `~/.config/ytmtray/browser.json`
+(fora do repo, permissão 600). Reinicie o app.
+
+Sem login, busca e reprodução continuam funcionando.
+
+## 6. Tema e CSS
+
+- O app segue o tema do sistema via GtkSettings/libadwaita (dark/light e cor de
+  destaque do Ubuntu). Detectar: `gsettings get org.gnome.desktop.interface gtk-theme`.
+- Forçar outro tema (caso queira): `YTMTRAY_GTK_THEME=Yaru-blue-dark ./run.sh`.
+  Não forçamos por padrão: no Ubuntu o Yaru é aplicado por gresource e o
+  `GTK_THEME` a seco quebra o `@import` do tema.
+- Customização fina: copie `style.css` para `~/.config/ytmtray/style.css`.
+  Ele é carregado com prioridade maior que o CSS interno (transparência, cores,
+  raio das bordas, etc.).
+
+## 7. Integração com o desktop
+
+- `.desktop`: `~/.local/share/applications/dev.yan.ytmtray.desktop`
+- Autostart: `~/.config/autostart/ytmtray.desktop` (apague para desativar)
+- Atalho que alterna o popup: **Super+Shift+Y** (custom keybinding
+  `ytmtray toggle`). Mude em Configurações → Teclado → Atalhos personalizados.
+
+## Estrutura
+
+```
+ytmtray/
+  backend.py   ytmusicapi (busca/playlists/fila) + mpv
+  ui.py        popup GTK4/libadwaita, CSS, tema
+  tray.py      ícone StatusNotifierItem (trayer)
+  mpris.py     MPRIS (teclas de mídia, widget do GNOME)
+  auth.py      gera browser.json
+  main.py      Adw.Application (instância única, tema, --play)
+run.sh         launcher (venv)
+```
+
+## Solução de problemas
+
+- **"Requested format is not available" / 403**: PO token ausente ou `yt-dlp`
+  antigo. Refaça o passo 3 e atualize o yt-dlp do venv.
+- **Ícone não aparece**: confirme `gnome-extensions list --enabled | grep appindicator`
+  e `busctl --user list | grep StatusNotifierItem`.
+- **Sem MPRIS**: `busctl --user get-property org.mpris.MediaPlayer2.ytmtray ...`.
+- **Popup não abre com o atalho**: rode `./run.sh` no terminal e veja o log.
+
+## Fase 2 (opcional)
+
+Extensão GNOME Shell que ancora o popup no ícone do painel e conversa com o
+backend por D-Bus (o app já roda como serviço de sessão via instância única).

@@ -1,0 +1,11 @@
+# Instale no venv criado com --system-site-packages:
+#   python3 -m venv --system-site-packages .venv
+#   .venv/bin/pip install -r requirements.txt
+#
+# PyGObject/GTK4/libadwaita/mpv vêm do apt (não instale via pip).
+trayer==0.1.1
+python-mpv==1.0.8
+mpris-server==0.9.6
+ytmusicapi==1.12.4
+yt-dlp>=2025.05.22          # com plugin de PO token (ver README)
+bgutil-ytdlp-pot-provider

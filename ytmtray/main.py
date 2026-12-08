@@ -1,0 +1,102 @@
+"""Ponto de entrada: Adw.Application única (dev.yan.ytmtray)."""
+
+from __future__ import annotations
+
+import os
+import subprocess
+import sys
+
+import gi
+
+gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
+
+from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
+
+
+def apply_gtk_theme():
+    """Respeita o tema do sistema.
+
+    No Ubuntu o GTK4 já aplica Yaru pelo GtkSettings (o gresource do tema é
+    carregado só nesse caminho). Forçar GTK_THEME quebra o @import do
+    gresource, então só usamos GTK_THEME se pedido em YTMTRAY_GTK_THEME.
+    """
+    forced = os.environ.get("YTMTRAY_GTK_THEME")
+    if forced:
+        os.environ["GTK_THEME"] = forced
+        return
+    try:
+        subprocess.run(
+            ["gsettings", "get", "org.gnome.desktop.interface", "gtk-theme"],
+            capture_output=True, text=True, timeout=3,
+        )
+    except Exception:
+        pass
+
+
+class Application(Adw.Application):
+    def __init__(self):
+        super().__init__(
+            application_id="dev.yan.ytmtray",
+            flags=Gio.ApplicationFlags.DEFAULT_FLAGS,
+        )
+        self._popup = None
+        self._tray = None
+        self._autoplay_query = None
+
+    def do_activate(self):
+        if self._popup is None:
+            from .backend import Backend
+            from . import mpris, tray
+            from .ui import Popup
+
+            self.backend = Backend()
+            self._popup = Popup(self, self.backend)
+            self._tray = tray.start(self, self._popup, self.backend)
+            mpris.start(self.backend, self)
+            self.hold()  # mantém vivo sem janela visível
+            GLib.timeout_add(500, self._refresh_snapshot)
+            self._popup.show_popup()
+            if self._autoplay_query:
+                self._autoplay(self._autoplay_query)
+        else:
+            self._popup.toggle()
+
+    def _autoplay(self, query: str):
+        """--play "termo": toca o primeiro resultado (útil pra testar/smoke)."""
+        def play(tracks):
+            if tracks:
+                self.backend.play_now(tracks[0])
+
+        self.backend.search(query, play)
+
+    def _refresh_snapshot(self):
+        self.backend.update_snapshot()
+        return True
+
+
+def _split_args(argv: list[str]) -> tuple[list[str], str | None]:
+    """Separa --play "termo" (nosso) dos argumentos que o Gtk.Application aceita."""
+    args = [argv[0]]
+    query = None
+    i = 1
+    while i < len(argv):
+        if argv[i] == "--play" and i + 1 < len(argv):
+            query = argv[i + 1]
+            i += 2
+            continue
+        args.append(argv[i])
+        i += 1
+    return args, query
+
+
+def main(argv=None):
+    apply_gtk_theme()
+    args, query = _split_args(list(argv if argv is not None else sys.argv))
+    app = Application()
+    app._autoplay_query = query
+    return app.run(args)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

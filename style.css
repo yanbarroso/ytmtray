@@ -1,0 +1,15 @@
+/* Exemplo de customização. Copie para ~/.config/ytmtray/style.css
+   (o app carrega automaticamente e o arquivo tem prioridade sobre o CSS interno). */
+
+.popup-card {
+  /* fundo translúcido (o blur é do compositor, não do CSS) */
+  background: alpha(@theme_bg_color, 0.88);
+  border-radius: 18px;
+}
+
+.now-title { font-size: 1.02em; }
+
+/* experimente também:
+.cover { border-radius: 12px; }
+.dim { opacity: 0.5; }
+*/

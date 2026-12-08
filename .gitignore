@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+.env
+# credenciais do ytmusicapi: ficam em ~/.config/ytmtray, nunca no repo
+browser.json
+oauth.json
+headers*.txt
+
+*.log
+.archify/

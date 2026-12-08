@@ -1,0 +1,185 @@
+"""MPRIS: teclas de mídia do GNOME e widget "Tocando agora"."""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+
+from gi.repository import GLib
+
+from .backend import Backend
+
+
+def _pub(g):
+    return GLib.idle_add(g)
+
+
+def start(backend: Backend, app=None) -> threading.Thread:
+    """Sobe o servidor MPRIS numa thread com asyncio própria."""
+    thread = threading.Thread(target=_run, args=(backend, app), daemon=True)
+    thread.start()
+    return thread
+
+
+def _run(backend: Backend, app=None):
+    try:
+        import mpris_server
+    except Exception:
+        return
+
+    from mpris_server import PlayState, PlayerAdapter, Server
+    from mpris_server.mpris.metadata import MetadataEntries
+
+    class Adapter(PlayerAdapter):
+        # ---- raiz (RootAdapter) ----
+        def can_quit(self):
+            return True
+
+        def quit(self):
+            _pub(app.quit if app else lambda: None)
+
+        def can_fullscreen(self):
+            return False
+
+        def get_fullscreen(self):
+            return False
+
+        def set_fullscreen(self, value):
+            pass
+
+        def can_raise(self):
+            return False
+
+        def set_raise(self, value):
+            pass
+
+        def has_tracklist(self):
+            return False
+
+        def get_desktop_entry(self):
+            return "dev.yan.ytmtray"
+
+        def get_identity(self):
+            return "ytmtray"
+
+        def get_mime_types(self):
+            return ["audio/mpeg", "audio/ogg", "audio/webm", "audio/mp4"]
+
+        def get_uri_schemes(self):
+            return ["https", "http"]
+
+        # ---- player ----
+        # leituras vêm do cache (thread principal) para não tocar no mpv aqui
+        def metadata(self):
+            """Dict de metadata cru; o mpris_server envolve em GLib.Variant."""
+            s = backend.snapshot
+            md = {MetadataEntries.TITLE: s["title"] or "ytmtray"}
+            if s["artist"]:
+                md[MetadataEntries.ARTISTS] = [s["artist"]]
+            if s["album"]:
+                md[MetadataEntries.ALBUM] = s["album"]
+            if s["duration"]:
+                md[MetadataEntries.LENGTH] = int(s["duration"] * 1_000_000)
+            if s["art"]:
+                md[MetadataEntries.ART_URL] = s["art"]
+            md[MetadataEntries.TRACK_ID] = f"/dev/yan/ytmtray/{s['video_id'] or 'none'}"
+            return md
+
+        def get_current_track(self):
+            return None
+
+        def get_playstate(self):
+            s = backend.snapshot
+            if s["playing"]:
+                return PlayState.PLAYING
+            return PlayState.PAUSED if s["title"] else PlayState.STOPPED
+
+        def can_play(self):
+            return bool(backend.snapshot["title"])
+
+        def can_pause(self):
+            return bool(backend.snapshot["title"])
+
+        def can_go_next(self):
+            return True
+
+        def can_go_previous(self):
+            return True
+
+        def can_seek(self):
+            return backend.snapshot["duration"] > 0
+
+        def can_control(self):
+            return True
+
+        def get_volume(self):
+            return min(1.0, max(0.0, backend.volume / 100))
+
+        def get_current_position(self):
+            # MPRIS usa microssegundos
+            return int(backend.snapshot["position"] * 1_000_000)
+
+        def get_position(self):
+            return self.get_current_position()
+
+        def get_rate(self):
+            return 1.0
+
+        def is_mute(self):
+            return backend.volume == 0
+
+        def play(self):
+            _pub(self._if_paused_resume)
+
+        def pause(self):
+            _pub(self._pause)
+
+        def resume(self):
+            _pub(self._resume)
+
+        def stop(self):
+            _pub(self._stop)
+
+        def next(self):
+            _pub(backend.next)
+
+        def previous(self):
+            _pub(backend.previous)
+
+        def seek(self, offset):
+            # offset em microssegundos
+            _pub(lambda: backend.seek(backend.time_pos + offset / 1_000_000))
+
+        def set_volume(self, volume):
+            _pub(lambda: setattr(backend, "volume", int(volume * 100)))
+
+        def set_position(self, position):
+            _pub(lambda: backend.seek(position / 1_000_000))
+
+        @staticmethod
+        def _pause():
+            if not backend.paused:
+                backend.toggle()
+
+        @staticmethod
+        def _resume():
+            if backend.paused:
+                backend.toggle()
+
+        @staticmethod
+        def _if_paused_resume():
+            if backend.paused:
+                backend.toggle()
+
+        @staticmethod
+        def _stop():
+            backend.toggle()
+
+    try:
+        server = Server("ytmtray", adapter=Adapter())
+        loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(loop)
+        loop.run_until_complete(server.publish())
+        loop.run_forever()
+    except Exception:
+        return
