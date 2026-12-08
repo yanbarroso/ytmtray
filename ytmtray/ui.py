@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import glob
+import json
 import os
 
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, GObject, Gtk, Pango
@@ -10,6 +11,8 @@ from gi.repository import Gdk, GdkPixbuf, Gio, GLib, GObject, Gtk, Pango
 from .backend import CONFIG_DIR, Backend, Track
 
 POPUP_W, POPUP_H = 360, 520
+STATE_FILE = os.path.join(CONFIG_DIR, "state.json")
+TABS = ("search", "queue", "library")
 
 CSS = """
 .popup-card {
@@ -65,6 +68,11 @@ searchentry entry:focus-within {
 .row-actions { opacity: 0; transition: opacity 120ms ease; }
 .queue-row:hover .row-actions,
 .queue-row:focus-within .row-actions { opacity: 1; }
+.popup-tabs > button {
+  min-width: 0;
+  padding-left: 10px;
+  padding-right: 10px;
+}
 .popup-tabs .tab-active {
   background-color: #e95420;
   background-image: none;
@@ -123,12 +131,18 @@ class Popup(Gtk.Window):
         self._query = ""
         self._playlists = []
         self._compact = None
+        self._expanded = False
+        self._last_tab = "search"
+        self._built = set()
+        self._auth = None
+        self._restored = False
+        self._load_state()
 
         self._layer = None
         self._setup_layer()
         self.set_decorated(False)
         self.set_title("YouTube Music")
-        self.set_default_size(POPUP_W, POPUP_H)
+        self.set_default_size(POPUP_W, 240)
         self.set_resizable(False)
 
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -138,7 +152,13 @@ class Popup(Gtk.Window):
         self.set_child(card)
 
         card.append(self._build_now_playing())
-        card.append(Gtk.Separator())
+
+        # abas só aparecem expandido (conteúdo é construído na primeira abertura)
+        self.revealer = Gtk.Revealer()
+        self.revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
+        self.revealer.set_transition_duration(200)
+        tabs = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.tabs_box = tabs
 
         switcher = Gtk.StackSwitcher()
         switcher.add_css_class("popup-tabs")
@@ -148,14 +168,17 @@ class Popup(Gtk.Window):
         self.stack.set_vexpand(True)
         switcher.set_stack(self.stack)
         switcher.set_halign(Gtk.Align.CENTER)
-        card.append(switcher)
-        card.append(self.stack)
+        tabs.append(switcher)
+        tabs.append(self.stack)
 
-        self.stack.add_titled(self._build_search(), "search", "Buscar")
-        self.stack.add_titled(self._build_queue(), "queue", "Fila")
-        self.stack.add_titled(self._build_playlists(), "library", "Playlists")
+        self._pages = {}
+        for key, title in (("search", "Buscar"), ("queue", "Fila"), ("library", "Playlists")):
+            page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+            self.stack.add_titled(page, key, title)
+            self._pages[key] = page
         self.stack.connect("notify::visible-child", lambda *_: self._on_tab_changed())
-        self._on_tab_changed()
+        self.revealer.set_child(tabs)
+        card.append(self.revealer)
 
         self._load_css()
         self._setup_keys()
@@ -170,11 +193,6 @@ class Popup(Gtk.Window):
 
     # ---------- construção ----------
 
-    def _on_tab_changed(self):
-        name = self.stack.get_visible_child_name()
-        self._set_compact(name in ("search", "library"))
-        self._style_tabs(name)
-
     def _style_tabs(self, name):
         order = ["search", "queue", "library"]
         buttons = []
@@ -188,7 +206,108 @@ class Popup(Gtk.Window):
         if name in order and order.index(name) < len(buttons):
             buttons[order.index(name)].add_css_class("tab-active")
 
-    def _set_compact(self, on):
+    # ---------- recolhido / expandido ----------
+
+    def _load_state(self):
+        try:
+            with open(STATE_FILE) as fh:
+                data = json.load(fh)
+        except Exception:
+            return
+        if data.get("last_tab") in TABS:
+            self._last_tab = data["last_tab"]
+        self._expanded = bool(data.get("expanded"))
+
+    def _save_state(self):
+        try:
+            os.makedirs(CONFIG_DIR, exist_ok=True)
+            with open(STATE_FILE, "w") as fh:
+                json.dump(
+                    {"expanded": self._expanded, "last_tab": self._last_tab}, fh
+                )
+        except Exception:
+            pass
+
+    def _monitor_height(self):
+        display = self.get_display()
+        surface = self.get_surface()
+        mon = display.get_monitor_at_surface(surface) if surface else None
+        if mon is None:
+            mon = display.get_monitors().get_item(0)
+        return mon.get_geometry().height if mon else 720
+
+    def _set_max_height(self):
+        """Topo fixo: só a área das abas cresce, até 70% da altura da tela."""
+        limit = int(self._monitor_height() * 0.7)
+        self._tabs_h = max(180, min(430, limit - 220))
+        self.tabs_box.set_size_request(-1, self._tabs_h)
+
+    def _ensure_page(self, key):
+        if key in self._built:
+            return
+        builder = {
+            "search": self._build_search,
+            "queue": self._build_queue,
+            "library": self._build_playlists,
+        }[key]
+        self._pages[key].append(builder())
+        self._built.add(key)
+        if key == "queue":
+            self._refresh_queue()
+        elif key == "library":
+            self._apply_auth()
+
+    def _on_tab_changed(self):
+        name = self.stack.get_visible_child_name()
+        if name not in TABS:
+            return
+        self._last_tab = name
+        self._ensure_page(name)
+        self._style_tabs(name)
+        self._save_state()
+
+    def set_expanded(self, on, tab=None, focus=False, animate=True):
+        if tab in TABS:
+            self._last_tab = tab
+        self._expanded = bool(on)
+        self._ensure_page(self._last_tab)
+        if self.stack.get_visible_child_name() != self._last_tab:
+            self.stack.set_visible_child_name(self._last_tab)
+        self._style_tabs(self._last_tab)
+        self._set_mini(on)
+        if on:
+            self._set_max_height()
+        if not animate:
+            self.revealer.set_transition_duration(0)
+        self.revealer.set_reveal_child(on)
+        if not animate:
+            self.revealer.set_transition_duration(200)
+        self.expand_btn.set_icon_name("pan-up-symbolic" if on else "pan-down-symbolic")
+        self.expand_btn.set_tooltip_text("Recolher" if on else "Expandir")
+        self._save_state()
+        GLib.idle_add(self._resize)
+        GLib.timeout_add(240, self._resize)
+        if on and focus:
+            GLib.timeout_add(220, self._focus_search)
+
+    def _focus_search(self):
+        if not hasattr(self, "search_entry"):
+            return False
+        self.search_entry.grab_focus()
+        n = len(self.search_entry.get_text())
+        self.search_entry.select_region(n, n)
+        return False
+
+    def toggle_expanded(self):
+        self.set_expanded(not self._expanded)
+
+    def _open_tab(self, name):
+        if self._expanded:
+            self.stack.set_visible_child_name(name)
+        else:
+            self.set_expanded(True, tab=name)
+
+    def _set_mini(self, on):
         if on == self._compact:
             return
         self._compact = on
@@ -196,10 +315,31 @@ class Popup(Gtk.Window):
             widget.set_visible(not on)
         self.compact_play.set_visible(on)
         self.cover.set_size_request(40 if on else 64, 40 if on else 64)
-        if on:
-            self.title_lbl.add_css_class("caption")
+
+    def _collapsed_height(self):
+        if getattr(self, "_collapsed_h", None):
+            return self._collapsed_h
+        measure = self.get_child().measure(Gtk.Orientation.VERTICAL, POPUP_W)
+        self._collapsed_h = max(180, measure.natural + 2)
+        return self._collapsed_h
+
+    def _resize(self):
+        if self._expanded:
+            limit = int(self._monitor_height() * 0.7)
+            self.set_default_size(POPUP_W, min(limit, 220 + getattr(self, "_tabs_h", 430)))
         else:
-            self.title_lbl.remove_css_class("caption")
+            self.set_default_size(POPUP_W, self._collapsed_height())
+        return False
+
+    def _restore_state(self):
+        if self._restored:
+            return
+        self._collapsed_height()
+        self._restored = True
+        if self._expanded:
+            self.set_expanded(True, animate=False)
+        else:
+            self.set_default_size(POPUP_W, self._collapsed_height())
 
     def _build_now_playing(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
@@ -228,13 +368,35 @@ class Popup(Gtk.Window):
         texts.append(self.artist_lbl)
         top.append(texts)
 
-        # no modo compacto (Buscar/Playlists) só isto do player fica visível
+        # mini player (expandido): capa 40 + título + play/pause
         self.compact_play = Gtk.Button.new_from_icon_name("media-playback-start-symbolic")
         self.compact_play.add_css_class("circular")
         self.compact_play.set_size_request(34, 34)
         self.compact_play.set_valign(Gtk.Align.CENTER)
+        self.compact_play.set_visible(False)
         self.compact_play.connect("clicked", lambda *_: self.backend.toggle())
         top.append(self.compact_play)
+
+        right = Gtk.Box(spacing=2)
+        right.set_valign(Gtk.Align.CENTER)
+        for icon, tip, tab in (
+            ("system-search-symbolic", "Buscar (Ctrl+F)", "search"),
+            ("view-list-symbolic", "Fila", "queue"),
+            ("playlist-symbolic", "Playlists", "library"),
+        ):
+            btn = Gtk.Button.new_from_icon_name(icon)
+            btn.add_css_class("flat")
+            btn.set_size_request(26, 26)
+            btn.set_tooltip_text(tip)
+            btn.connect("clicked", lambda *_, t=tab: self._open_tab(t))
+            right.append(btn)
+        self.expand_btn = Gtk.Button.new_from_icon_name("pan-down-symbolic")
+        self.expand_btn.add_css_class("flat")
+        self.expand_btn.set_size_request(26, 26)
+        self.expand_btn.set_tooltip_text("Expandir")
+        self.expand_btn.connect("clicked", lambda *_: self.toggle_expanded())
+        right.append(self.expand_btn)
+        top.append(right)
 
         box.append(top)
 
@@ -431,6 +593,8 @@ class Popup(Gtk.Window):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.auth_lbl = Gtk.Label(label="Verificando login…")
         self.auth_lbl.set_xalign(0)
+        self.auth_lbl.set_ellipsize(Pango.EllipsizeMode.END)
+        self.auth_lbl.set_max_width_chars(40)
         self.auth_lbl.add_css_class("dim-label")
         self.auth_lbl.add_css_class("caption")
         box.append(self.auth_lbl)
@@ -814,18 +978,29 @@ class Popup(Gtk.Window):
     # ---------- playlists ----------
 
     def _show_auth(self, result):
-        ok, msg = result
-        self.backend.auth = ok
+        self._auth = result
+        self.backend.auth = result[0]
+        if hasattr(self, "auth_lbl"):
+            self._apply_auth()
+
+    def _apply_auth(self):
+        if not self._auth or not hasattr(self, "auth_lbl"):
+            return
+        ok, msg = self._auth
         if ok:
             self.auth_lbl.set_text("Login do YouTube Music: OK")
             self._refresh_playlists()
             return
         self.auth_lbl.set_text(f"Login do YouTube Music: {msg}")
-        app = self.get_application()
-        if app:
-            note = Gio.Notification.new("Login do YouTube Music")
-            note.set_body("Sem acesso à biblioteca/playlists. Refaça o login (README → Login).")
-            app.send_notification("ytmtray-auth", note)
+        if not getattr(self, "_auth_notified", False):
+            self._auth_notified = True
+            app = self.get_application()
+            if app:
+                note = Gio.Notification.new("Login do YouTube Music")
+                note.set_body(
+                    "Sem acesso à biblioteca/playlists. Refaça o login (README → Login)."
+                )
+                app.send_notification("ytmtray-auth", note)
         self._clear(self.playlist_list)
         self._empty(
             self.playlist_list,
@@ -1072,27 +1247,33 @@ class Popup(Gtk.Window):
 
     def _setup_keys(self):
         keys = Gtk.EventControllerKey()
+        keys.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         keys.connect("key-pressed", self._on_key)
         self.add_controller(keys)
 
-    def _on_key(self, _c, keyval, _code, _state):
+    def _on_key(self, _c, keyval, _code, state):
         from gi.repository import Gdk as _Gdk
 
         if keyval == _Gdk.KEY_Escape:
-            self.hide_popup()
+            if self._expanded:
+                self.set_expanded(False)
+            else:
+                self.hide_popup()
             return True
-        if keyval == _Gdk.KEY_space and self.search_entry.has_focus():
-            return False
+        if (state & _Gdk.ModifierType.CONTROL_MASK) and keyval in (
+            _Gdk.KEY_f, _Gdk.KEY_F
+        ):
+            self.set_expanded(True, tab="search", focus=True)
+            return True
         return False
 
     def show_popup(self):
         self.present()
         if self._layer:
             self._layer.set_keyboard_mode(self, self._layer.KeyboardMode.ON_DEMAND)
-        self.search_entry.grab_focus()
-        # não abrir com o texto todo selecionado
-        n = len(self.search_entry.get_text())
-        self.search_entry.select_region(n, n)
+        self._restore_state()
+        if self._expanded and self._last_tab == "search":
+            self._focus_search()
 
     def hide_popup(self):
         self.hide()

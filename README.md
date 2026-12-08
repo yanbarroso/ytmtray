@@ -3,13 +3,17 @@
 Player leve de YouTube Music para Ubuntu/GNOME: ícone na bandeja, popup compacto
 (GTK4 + libadwaita) e áudio pelo mpv (libmpv, sem Electron, sem WebView).
 
-Popup: busca com debounce e chips de filtro por categoria (músicas, artistas,
-álbuns, playlists), view de detalhe com "tocar tudo"/"embaralhar", menu ⋯ por
-item (tocar a seguir, adicionar à fila/playlist, ir para artista/álbum), modo
-compacto do player nas abas Buscar/Playlists, fila com faixa atual no topo,
-ações no hover, drag and drop, limpar fila e rodapé com duração total.
-Shuffle/repeat (off/all/one) e curtir com destaque de acento; capa, progresso
-com seek, volume com % e ícone por nível. Ao tocar uma música da busca, o app monta a fila com as sugestões
+Popup em dois estados. Recolhido (padrão): capa 64px, título/artista, barra
+com tempos, shuffle/anterior/play/próxima/repeat/curtir, volume com %. Ao
+expandir (seta ⌄ ou ícones de busca/fila/playlists), o player vira mini
+(capa 40) e as abas descem num `Gtk.Revealer` (200 ms): Buscar com debounce,
+chips de filtro e view de detalhe (tocar tudo/embaralhar); Fila com faixa atual
+no topo, ações no hover, drag and drop, limpar fila e duração total; Playlists
+com login verificado. Conteúdo de cada aba é construído só na primeira
+abertura; altura limitada a 70% da tela com rolagem interna.
+
+Atalhos: **Ctrl+F** expande e foca a busca; **Esc** recolhe e, se já recolhido,
+fecha. `expanded`/`last_tab` ficam em `~/.config/ytmtray/state.json`. Ao tocar uma música da busca, o app monta a fila com as sugestões
 do YouTube Music (a mesma rádio do site). MPRIS integrado (teclas de mídia e
 widget "Tocando agora" do GNOME). O login é validado no início da sessão: se
 os cookies estiverem velhos, aparece aviso na aba Playlists e uma notificação.
