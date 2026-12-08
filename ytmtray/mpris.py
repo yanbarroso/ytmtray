@@ -140,6 +140,9 @@ def _run(backend: Backend, app=None):
         def stop(self):
             _pub(self._stop)
 
+        def open_uri(self, uri):
+            _pub(lambda: backend.play_uri(uri))
+
         def next(self):
             _pub(backend.next)
 

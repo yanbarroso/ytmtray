@@ -52,7 +52,10 @@ class Application(Adw.Application):
 
             self.backend = Backend()
             self._popup = Popup(self, self.backend)
-            self._tray = tray.start(self, self._popup, self.backend)
+            # com a extensão do painel, o SNI vira redundante: YTMTRAY_NO_TRAY=1
+            self._tray = None
+            if os.environ.get("YTMTRAY_NO_TRAY") != "1":
+                self._tray = tray.start(self, self._popup, self.backend)
             mpris.start(self.backend, self)
             self.hold()  # mantém vivo sem janela visível
             GLib.timeout_add(500, self._refresh_snapshot)

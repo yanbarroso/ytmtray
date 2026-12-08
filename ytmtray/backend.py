@@ -279,6 +279,34 @@ class Backend(GObject.Object):
             self.index += 1
         self.emit("queue-changed")
 
+    def play_uri(self, uri: str):
+        """MPRIS OpenUri: toca um link do YouTube Music."""
+        import urllib.parse as up
+
+        try:
+            qs = up.parse_qs(up.urlparse(uri).query)
+            vid = (qs.get("v") or [""])[0]
+        except Exception:
+            vid = ""
+        if not vid:
+            return
+        track = Track(video_id=vid, title=vid)
+        self.play_now(track)
+
+        def fill():
+            try:
+                info = self._ensure_yt().get_song(vid) or {}
+                details = info.get("videoDetails") or {}
+                track.title = details.get("title") or info.get("title") or vid
+                author = details.get("author") or ""
+                names = [a.get("name", "") for a in info.get("artists") or []]
+                track.artist = ", ".join(n for n in names if n) or author
+            except Exception:
+                pass
+            self.emit("queue-changed")
+
+        threading.Thread(target=fill, daemon=True).start()
+
     def toggle(self):
         if self._mpv:
             self._mpv.pause = not self._mpv.pause
