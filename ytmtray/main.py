@@ -70,11 +70,12 @@ class Application(Adw.Application):
 
     def _autoplay(self, query: str):
         """--play "termo": toca o primeiro resultado (útil pra testar/smoke)."""
-        def play(tracks):
-            if tracks:
-                self.backend.play_now(tracks[0])
+        def play(result):
+            songs = result[0] if result else []
+            if songs:
+                self.backend.play_radio(songs[0])
 
-        self.backend.search(query, play)
+        self.backend.search_all(query, play)
 
     def _refresh_snapshot(self):
         self.backend.update_snapshot()

@@ -3,8 +3,12 @@
 Player leve de YouTube Music para Ubuntu/GNOME: ícone na bandeja, popup compacto
 (GTK4 + libadwaita) e áudio pelo mpv (libmpv, sem Electron, sem WebView).
 
-Popup: busca, playlists, fila, capa, progresso com seek, volume e controles.
-MPRIS integrado (teclas de mídia e widget "Tocando agora" do GNOME).
+Popup: busca geral (músicas, artistas, álbuns e playlists), fila com rádio do
+YouTube Music, shuffle de playlists, capa, progresso com seek, volume e
+controles. Ao tocar uma música da busca, o app monta a fila com as sugestões
+do YouTube Music (a mesma rádio do site). MPRIS integrado (teclas de mídia e
+widget "Tocando agora" do GNOME). O login é validado no início da sessão: se
+os cookies estiverem velhos, aparece aviso na aba Playlists e uma notificação.
 
 ## Estado / medições
 
@@ -78,6 +82,11 @@ Cole os *request headers* de uma requisição autenticada do `music.youtube.com`
 (DevTools → Network → qualquer `POST /youtubei/v1/...` → *Copy request headers*),
 finalize com Ctrl+D. O arquivo vai para `~/.config/ytmtray/browser.json`
 (fora do repo, permissão 600). Reinicie o app.
+
+O app valida o login no início: faz uma chamada autenticada de verdade
+(`get_library_playlists`). Cookies velhos fazem o YouTube devolver biblioteca
+vazia sem erro; nesse caso a aba Playlists mostra o motivo e aparece uma
+notificação na sessão.
 
 Sem login, busca e reprodução continuam funcionando.
 

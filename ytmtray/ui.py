@@ -5,12 +5,11 @@ from __future__ import annotations
 import glob
 import os
 
-from gi.repository import Gdk, GLib, Gtk, Pango
+from gi.repository import Gdk, GdkPixbuf, Gio, GLib, Gtk, Pango
 
 from .backend import CONFIG_DIR, Backend, Track
 
 POPUP_W, POPUP_H = 360, 520
-CONFIG_BROWSER = os.path.join(CONFIG_DIR, "browser.json")
 
 CSS = """
 .popup-card {
@@ -37,6 +36,18 @@ def _click(widget, cb):
     gesture.set_button(1)
     gesture.connect("released", lambda *_: cb())
     widget.add_controller(gesture)
+
+
+def _square_cover(data: bytes, size: int = 64):
+    """Corta no centro e escala para size×size: capa sempre igual no popup."""
+    loader = GdkPixbuf.PixbufLoader()
+    loader.write(data)
+    loader.close()
+    src = loader.get_pixbuf()
+    w, h = src.get_width(), src.get_height()
+    side = min(w, h)
+    src = src.new_subpixbuf((w - side) // 2, (h - side) // 2, side, side)
+    return src.scale_simple(size, size, GdkPixbuf.InterpType.BILINEAR)
 
 
 class Popup(Gtk.Window):
@@ -82,7 +93,8 @@ class Popup(Gtk.Window):
         backend.connect("queue-changed", lambda *_: self._refresh_queue())
         backend.connect("error", lambda _b, msg: self._show_error(msg))
         self._refresh_queue()
-        self._refresh_playlists()
+        # valida o login antes de pedir playlists (falha cedo e explica)
+        backend.check_auth(self._show_auth)
 
         GLib.timeout_add(500, self._tick)
 
@@ -160,15 +172,11 @@ class Popup(Gtk.Window):
 
     def _build_search(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
-        head = Gtk.Box(spacing=6)
         self.search_entry = Gtk.SearchEntry()
         self.search_entry.set_hexpand(True)
-        self.search_entry.set_placeholder_text("Buscar músicas…")
+        self.search_entry.set_placeholder_text("Música, artista, álbum ou playlist…")
         self.search_entry.connect("activate", self._on_search)
-        head.append(self.search_entry)
-        self.filter = Gtk.DropDown.new_from_strings(["Músicas", "Playlists"])
-        head.append(self.filter)
-        box.append(head)
+        box.append(self.search_entry)
 
         self.search_list = self._listbox()
         box.append(self._scrolled(self.search_list))
@@ -182,6 +190,11 @@ class Popup(Gtk.Window):
 
     def _build_playlists(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.auth_lbl = Gtk.Label(label="Verificando login…")
+        self.auth_lbl.set_xalign(0)
+        self.auth_lbl.add_css_class("dim-label")
+        self.auth_lbl.add_css_class("caption")
+        box.append(self.auth_lbl)
         self.playlist_list = self._listbox()
         box.append(self._scrolled(self.playlist_list))
         return box
@@ -212,69 +225,121 @@ class Popup(Gtk.Window):
         spinner.start()
         row.set_child(spinner)
         self.search_list.append(row)
+        self.backend.search_all(query, self._show_results)
 
-        if self.filter.get_selected() == 0:
-            self.backend.search(query, self._show_tracks)
-        else:
-            self.backend.search_playlists(query, self._show_playlists)
+    def _heading(self, listbox, text):
+        row = Gtk.ListBoxRow()
+        row.set_activatable(False)
+        row.set_selectable(False)
+        lab = Gtk.Label(label=text.upper())
+        lab.set_xalign(0)
+        lab.add_css_class("dim-label")
+        lab.add_css_class("caption")
+        for side, value in (("top", 8), ("bottom", 2), ("start", 8), ("end", 8)):
+            getattr(lab, f"set_margin_{side}")(value)
+        row.set_child(lab)
+        listbox.append(row)
 
-    def _show_tracks(self, tracks):
+    def _show_results(self, result):
+        songs, artists, albums, playlists = result
         self._clear(self.search_list)
-        self.backend.prefetch(tracks[:2])  # 1o clique toca quase na hora
+        self.backend.prefetch(songs[:2])  # 1o clique toca quase na hora
+        if songs:
+            self._heading(self.search_list, "Músicas")
+            for track in songs:
+                self.search_list.append(self._song_row(track))
+        if artists:
+            self._heading(self.search_list, "Artistas")
+            for title, cid in artists:
+                self.search_list.append(
+                    self._simple_row(
+                        title,
+                        lambda c=cid: self._play_artist(c),
+                        shuffle_cb=lambda c=cid: self._play_artist(c, True),
+                    )
+                )
+        if albums:
+            self._heading(self.search_list, "Álbuns")
+            for title, bid, who in albums:
+                text = f"{title} · {who}" if who else title
+                self.search_list.append(
+                    self._simple_row(
+                        text,
+                        lambda b=bid: self._play_album(b),
+                        shuffle_cb=lambda b=bid: self._play_album(b, True),
+                    )
+                )
+        if playlists:
+            self._heading(self.search_list, "Playlists")
+            for title, pid, who in playlists:
+                text = f"{title} · {who}" if who else title
+                self.search_list.append(
+                    self._simple_row(
+                        text,
+                        lambda p=pid: self._open_playlist(p),
+                        shuffle_cb=lambda p=pid: self._open_playlist(p, True),
+                    )
+                )
+        if not (songs or artists or albums or playlists):
+            self._empty(self.search_list, "Nada encontrado")
+
+    def _song_row(self, track):
+        row = Gtk.ListBoxRow()
+        box = Gtk.Box(spacing=6)
+        for side, value in (("top", 6), ("bottom", 6), ("start", 8), ("end", 6)):
+            getattr(box, f"set_margin_{side}")(value)
+        texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        texts.set_hexpand(True)
+        title = Gtk.Label(label=track.title)
+        title.set_ellipsize(Pango.EllipsizeMode.END)
+        title.set_xalign(0)
+        title.add_css_class("now-title")
+        sub = Gtk.Label(label=track.artist or track.album)
+        sub.set_ellipsize(Pango.EllipsizeMode.END)
+        sub.set_xalign(0)
+        sub.add_css_class("dim")
+        sub.add_css_class("caption")
+        texts.append(title)
+        texts.append(sub)
+        box.append(texts)
+
+        play = Gtk.Button.new_from_icon_name("media-playback-start-symbolic")
+        play.add_css_class("flat")
+        play.set_tooltip_text("Tocar e rádio do YouTube Music")
+        play.connect("clicked", lambda *_, t=track: self.backend.play_radio(t))
+        box.append(play)
+
+        add = Gtk.Button.new_from_icon_name("list-add-symbolic")
+        add.add_css_class("flat")
+        add.set_tooltip_text("Adicionar à fila")
+        add.connect("clicked", lambda *_, t=track: self.backend.enqueue(t))
+        box.append(add)
+
+        row.set_child(box)
+        _click(row, lambda t=track: self.backend.play_radio(t))
+        return row
+
+    def _play_artist(self, channel_id, shuffle=False):
+        self.backend.artist_tracks(
+            channel_id, lambda tracks: self._play_loaded(tracks, shuffle)
+        )
+
+    def _play_album(self, browse_id, shuffle=False):
+        self.backend.album_tracks(
+            browse_id, lambda tracks: self._play_loaded(tracks, shuffle)
+        )
+
+    def _open_playlist(self, pid, shuffle=False):
+        self.backend.playlist_tracks(
+            pid, lambda tracks: self._play_loaded(tracks, shuffle)
+        )
+
+    def _play_loaded(self, tracks, shuffle=False):
         if not tracks:
-            self._empty(self.search_list, "Nada encontrado")
+            self._show_error("Nada para tocar")
             return
-        for track in tracks:
-            row = Gtk.ListBoxRow()
-            box = Gtk.Box(spacing=6)
-            for side, value in (("top", 6), ("bottom", 6), ("start", 8), ("end", 6)):
-                getattr(box, f"set_margin_{side}")(value)
-            texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-            texts.set_hexpand(True)
-            title = Gtk.Label(label=track.title)
-            title.set_ellipsize(Pango.EllipsizeMode.END)
-            title.set_xalign(0)
-            title.add_css_class("now-title")
-            sub = Gtk.Label(label=track.artist or track.album)
-            sub.set_ellipsize(Pango.EllipsizeMode.END)
-            sub.set_xalign(0)
-            sub.add_css_class("dim")
-            sub.add_css_class("caption")
-            texts.append(title)
-            texts.append(sub)
-            box.append(texts)
-
-            play = Gtk.Button.new_from_icon_name("media-playback-start-symbolic")
-            play.add_css_class("flat")
-            play.set_tooltip_text("Tocar agora")
-            play.connect("clicked", lambda *_, t=track: self.backend.play_now(t))
-            box.append(play)
-
-            add = Gtk.Button.new_from_icon_name("list-add-symbolic")
-            add.add_css_class("flat")
-            add.set_tooltip_text("Adicionar à fila")
-            add.connect("clicked", lambda *_, t=track: self.backend.enqueue(t))
-            box.append(add)
-
-            row.set_child(box)
-            _click(row, lambda t=track: self.backend.play_now(t))
-            self.search_list.append(row)
-
-    def _show_playlists(self, playlists):
-        self._clear(self.search_list)
-        if not playlists:
-            self._empty(self.search_list, "Nada encontrado")
-            return
-        for title, pid, _author in playlists:
-            self.search_list.append(self._simple_row(title, lambda p=pid: self._open_playlist(p)))
-
-    def _open_playlist(self, pid):
-        self.backend.playlist_tracks(pid, self._play_playlist)
-
-    def _play_playlist(self, tracks):
-        if tracks:
-            self.backend.set_queue(tracks, 0)
-            self.stack.set_visible_child_name("queue")
+        self.backend.play_tracks(tracks, shuffle)
+        self.stack.set_visible_child_name("queue")
 
     # ---------- fila ----------
 
@@ -318,17 +383,30 @@ class Popup(Gtk.Window):
 
     # ---------- playlists ----------
 
+    def _show_auth(self, result):
+        ok, msg = result
+        self.backend.auth = ok
+        if ok:
+            self.auth_lbl.set_text("Login do YouTube Music: OK")
+            self._refresh_playlists()
+            return
+        self.auth_lbl.set_text(f"Login do YouTube Music: {msg}")
+        app = self.get_application()
+        if app:
+            note = Gio.Notification.new("Login do YouTube Music")
+            note.set_body("Sem acesso à biblioteca/playlists. Refaça o login (README → Login).")
+            app.send_notification("ytmtray-auth", note)
+        self._clear(self.playlist_list)
+        self._empty(
+            self.playlist_list,
+            "Gere ~/.config/ytmtray/browser.json e reinicie o app "
+            "(veja README → Login).",
+        )
+
     def _refresh_playlists(self):
         if not hasattr(self, "playlist_list"):
             return
-        if not os.path.exists(CONFIG_BROWSER):
-            self._clear(self.playlist_list)
-            self._empty(
-                self.playlist_list,
-                "Sem login do YouTube Music.\n\n"
-                "Gere ~/.config/ytmtray/browser.json\n"
-                "e reinicie o app (veja README → Login).",
-            )
+        if not self.backend.auth:
             return
 
         def show(items):
@@ -339,7 +417,11 @@ class Popup(Gtk.Window):
             for title, pid, count in items:
                 label = f"{title}  ·  {count}" if count else title
                 self.playlist_list.append(
-                    self._simple_row(label, lambda p=pid: self._open_playlist(p))
+                    self._simple_row(
+                        label,
+                        lambda p=pid: self._open_playlist(p),
+                        shuffle_cb=lambda p=pid: self._open_playlist(p, True),
+                    )
                 )
 
         self.backend.library_playlists(show)
@@ -380,7 +462,7 @@ class Popup(Gtk.Window):
         if self._cover_for != video_id:
             return
         try:
-            texture = Gdk.Texture.new_from_bytes(GLib.Bytes.new(data))
+            texture = Gdk.Texture.new_for_pixbuf(_square_cover(data))
             self.cover.set_paintable(texture)
         except Exception:
             pass
@@ -413,7 +495,7 @@ class Popup(Gtk.Window):
 
     # ---------- util ----------
 
-    def _simple_row(self, text, cb):
+    def _simple_row(self, text, cb, shuffle_cb=None):
         row = Gtk.ListBoxRow()
         box = Gtk.Box(spacing=6)
         for side, value in (("top", 6), ("bottom", 6), ("start", 8), ("end", 8)):
@@ -423,6 +505,12 @@ class Popup(Gtk.Window):
         lab.set_xalign(0)
         lab.set_hexpand(True)
         box.append(lab)
+        if shuffle_cb is not None:
+            shuf = Gtk.Button.new_from_icon_name("media-playlist-shuffle-symbolic")
+            shuf.add_css_class("flat")
+            shuf.set_tooltip_text("Tocar aleatório")
+            shuf.connect("clicked", lambda *_: shuffle_cb())
+            box.append(shuf)
         row.set_child(box)
         _click(row, cb)
         return row

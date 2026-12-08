@@ -218,26 +218,100 @@ class Backend(GObject.Object):
 
         threading.Thread(target=run, daemon=True).start()
 
-    def search(self, query: str, done, filter_: str = "songs"):
-        """done(list[Track]) na thread principal."""
+    def search_all(self, query: str, done):
+        """Busca geral: devolve (músicas, artistas, álbuns, playlists)."""
 
         def work():
-            res = self._ensure_yt().search(query, filter=filter_, limit=20)
-            return [_track_from_api(i) for i in res if i.get("videoId")]
+            res = self._ensure_yt().search(query, limit=25)
+            songs, artists, albums, playlists = [], [], [], []
+            for item in res:
+                kind = item.get("resultType")
+                browse = item.get("browseId") or ""
+                if kind == "song" and item.get("videoId"):
+                    songs.append(_track_from_api(item))
+                elif kind == "artist" and browse:
+                    artists.append((item.get("artist") or item.get("title") or "?", browse))
+                elif kind == "album" and browse:
+                    by = item.get("artists") or []
+                    who = ", ".join(a.get("name", "") for a in by if isinstance(a, dict))
+                    albums.append((item.get("title") or "?", browse, who))
+                elif kind == "playlist" and browse.startswith("VL"):
+                    playlists.append(
+                        (item.get("title") or "?", browse, item.get("author") or "")
+                    )
+            return songs, artists, albums, playlists
 
         self._async(work, done=done)
 
-    def search_playlists(self, query: str, done):
+    def artist_tracks(self, channel_id, done):
         def work():
-            res = self._ensure_yt().search(query, filter="playlists", limit=20)
-            out = []
-            for i in res:
-                browse = i.get("browseId") or ""
-                if browse.startswith("VL"):
-                    out.append((i.get("title", "?"), browse, i.get("author", "")))
-            return out
+            data = self._ensure_yt().get_artist(channel_id)
+            songs = (data.get("songs") or {}).get("results") or []
+            return [_track_from_api(t) for t in songs if t.get("videoId")]
 
         self._async(work, done=done)
+
+    def album_tracks(self, browse_id, done):
+        def work():
+            data = self._ensure_yt().get_album(browse_id)
+            return [_track_from_api(t) for t in data.get("tracks") or [] if t.get("videoId")]
+
+        self._async(work, done=done)
+
+    def check_auth(self, done):
+        """Valida o browser.json de verdade (get_account_info), não só o arquivo."""
+
+        def work():
+            if not os.path.exists(BROWSER_JSON):
+                return (False, "sem ~/.config/ytmtray/browser.json")
+            try:
+                yt = self._ensure_yt()
+                # ytmusicapi aceita cookies velhos e devolve biblioteca vazia
+                if yt.get_library_playlists(limit=1):
+                    return (True, "")
+                return (False, "cookies expirados ou conta sem playlists (refaça o login)")
+            except Exception as exc:
+                return (False, f"{type(exc).__name__}: {exc}"[:140])
+
+        self._async(work, done=done)
+
+    def play_radio(self, track: Track):
+        """Toca a faixa e monta a fila com as sugestões do YouTube Music."""
+        self.queue = [track]
+        self.index = 0
+        self.emit("queue-changed")
+        self._play_index(0)
+
+        def work():
+            data = self._ensure_yt().get_watch_playlist(
+                videoId=track.video_id, radio=True, limit=25
+            )
+            return [
+                _track_from_api(t)
+                for t in data.get("tracks") or []
+                if t.get("videoId") and t.get("videoId") != track.video_id
+            ][:24]
+
+        def apply(tracks):
+            # o usuário pode ter trocado de faixa enquanto resolvia
+            if not self.queue or self.queue[0].video_id != track.video_id:
+                return
+            self.queue = [track] + tracks
+            self.index = 0
+            self.emit("queue-changed")
+            self.prefetch(self.queue[1:3])
+
+        self._async(work, done=apply)
+
+    def play_tracks(self, tracks, shuffle: bool = False):
+        if not tracks:
+            return
+        if shuffle:
+            import random
+
+            tracks = list(tracks)
+            random.shuffle(tracks)
+        self.set_queue(tracks, 0)
 
     def library_playlists(self, done):
         def work():
