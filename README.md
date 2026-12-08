@@ -3,9 +3,10 @@
 Player leve de YouTube Music para Ubuntu/GNOME: ícone na bandeja, popup compacto
 (GTK4 + libadwaita) e áudio pelo mpv (libmpv, sem Electron, sem WebView).
 
-Popup: busca geral (músicas, artistas, álbuns e playlists), fila com rádio do
-YouTube Music, shuffle de playlists, capa, progresso com seek, volume e
-controles. Ao tocar uma música da busca, o app monta a fila com as sugestões
+Popup: busca geral com debounce (músicas, artistas, álbuns e playlists e chips
+de filtro), fila com rádio do YouTube Music, shuffle/repeat, curtir, fila com
+drag and drop e "tocar a seguir", capa, progresso com seek, volume com % e
+ícone por nível. Ao tocar uma música da busca, o app monta a fila com as sugestões
 do YouTube Music (a mesma rádio do site). MPRIS integrado (teclas de mídia e
 widget "Tocando agora" do GNOME). O login é validado no início da sessão: se
 os cookies estiverem velhos, aparece aviso na aba Playlists e uma notificação.
@@ -13,8 +14,11 @@ os cookies estiverem velhos, aparece aviso na aba Playlists e uma notificação.
 ## Estado / medições
 
 - Ubuntu 26.04, GNOME 50.1, Wayland, tema `Yaru-dark`.
-- RSS em execução com música tocando: **~100 MB** (pico observado 156 MB).
-  Sem processo mpv separado: `libmpv` roda dentro do processo Python.
+- RSS medido (`ps -o rss`): ~89 MB parado, **~148 MB tocando** e ~159 MB com
+  o popup aberto — abaixo do alvo de 200 MB. Sem processo mpv separado:
+  `libmpv` roda dentro do processo Python. `run.sh` define
+  `MALLOC_ARENA_MAX=2` (threads) e `GSK_RENDERER=cairo` (o renderer GL custava
+  ~60 MB só ao mapear o popup).
 - Ícone na bandeja via StatusNotifierItem (`trayer`), extensão
   `ubuntu-appindicators` do Ubuntu.
 

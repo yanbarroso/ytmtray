@@ -165,6 +165,9 @@ class Backend(GObject.Object):
         self._streams: dict[str, tuple[str, str]] = {}  # video_id -> (url, user-agent)
         self._inflight: set[str] = set()
         self._generation = 0
+        self.repeat = "off"
+        self.shuffle = False
+        self._liked: set[str] = set()
         # cache para a thread do MPRIS (evita tocar no mpv fora da thread principal)
         self.snapshot = {
             "title": "",
@@ -222,14 +225,19 @@ class Backend(GObject.Object):
         """Busca geral: devolve (músicas, artistas, álbuns, playlists)."""
 
         def work():
-            res = self._ensure_yt().search(query, limit=25)
-            songs, artists, albums, playlists = [], [], [], []
+            yt = self._ensure_yt()
+            # busca mista dá artistas/álbuns/playlists; a de músicas traz duração
+            res = yt.search(query, limit=25)
+            songs = [
+                _track_from_api(i)
+                for i in yt.search(query, filter="songs", limit=20)
+                if i.get("videoId")
+            ]
+            artists, albums, playlists = [], [], []
             for item in res:
                 kind = item.get("resultType")
                 browse = item.get("browseId") or ""
-                if kind == "song" and item.get("videoId"):
-                    songs.append(_track_from_api(item))
-                elif kind == "artist" and browse:
+                if kind == "artist" and browse:
                     artists.append((item.get("artist") or item.get("title") or "?", browse))
                 elif kind == "album" and browse:
                     by = item.get("artists") or []
@@ -361,6 +369,7 @@ class Backend(GObject.Object):
                 # bgutil-ytdlp-pot-provider; o do PATH (apt) não tem.
                 script_opts=f"ytdl_hook-ytdl_path={_ytdlp_path()}",
             )
+            self._mpv.event_callback("end-file")(self._on_end_file)
         return self._mpv
 
     # estado lido pela UI
@@ -488,16 +497,91 @@ class Backend(GObject.Object):
                 self._mpv.pause = not self._mpv.pause
 
     def next(self):
-        if self.index + 1 < len(self.queue):
-            self.index += 1
+        idx = self._next_index(wrap=False)
+        if idx is not None:
+            self.index = idx
             self.emit("queue-changed")
             self._play_index(self.index)
+
+    def _next_index(self, wrap: bool):
+        n = len(self.queue)
+        if n == 0:
+            return None
+        if self.shuffle and n > 1:
+            import random
+
+            return random.choice([i for i in range(n) if i != self.index])
+        if self.index + 1 < n:
+            return self.index + 1
+        return 0 if wrap else None
 
     def previous(self):
         if self.index > 0:
             self.index -= 1
             self.emit("queue-changed")
             self._play_index(self.index)
+
+    def set_repeat(self, mode: str):
+        if mode in ("off", "all", "one"):
+            self.repeat = mode
+
+    def cycle_repeat(self) -> str:
+        self.repeat = {"off": "all", "all": "one", "one": "off"}[self.repeat]
+        return self.repeat
+
+    def set_shuffle(self, on: bool):
+        self.shuffle = bool(on)
+
+    def play_next(self, index: int):
+        """Move a faixa para logo depois da atual."""
+        if not (0 <= index < len(self.queue)) or index == self.index:
+            return
+        dst = min(self.index + 1, len(self.queue) - 1)
+        if index < dst:
+            dst -= 1
+        self.move(index, dst)
+
+    def set_like(self, video_id: str, on: bool, done=None):
+        if not video_id:
+            return
+
+        def work():
+            self._ensure_yt().rate_song(video_id, "LIKE" if on else "INDIFFERENT")
+            return on
+
+        def applied(value):
+            if value:
+                self._liked.add(video_id)
+            else:
+                self._liked.discard(video_id)
+            if done:
+                done(value)
+
+        self._async(work, done=applied)
+
+    def is_liked(self, video_id: str) -> bool:
+        return video_id in self._liked
+
+    def _on_end_file(self, event):
+        if not isinstance(event, dict) or event.get("reason") != "eof":
+            return
+
+        def advance():
+            track = self.current
+            if track is None:
+                return False
+            if self.repeat == "one":
+                self._play_index(self.index)
+                return False
+            idx = self._next_index(wrap=self.repeat == "all")
+            if idx is None:
+                return False
+            self.index = idx
+            self.emit("queue-changed")
+            self._play_index(self.index)
+            return False
+
+        GLib.idle_add(advance)
 
     def seek(self, seconds: float):
         if self._mpv:
