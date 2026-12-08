@@ -188,7 +188,7 @@ class Backend(GObject.Object):
                 ytdl_format="bestaudio/best",
                 cache="yes",
                 demuxer_max_bytes=10_000_000,
-                demuxer_max_backlog=3,
+                demuxer_max_back_bytes=3_000_000,
                 demuxer_readahead_secs=5,
                 volume=70,
                 audio_client_name="ytmtray",
@@ -315,7 +315,13 @@ class Backend(GObject.Object):
 
     def toggle(self):
         if self._mpv:
-            self._mpv.pause = not self._mpv.pause
+            if self._mpv.pause is None:
+                # nenhum arquivo carregado ainda: toca a faixa atual
+                self._mpv.pause = False
+                if self.current_index >= 0:
+                    self._play_index(self.current_index)
+            else:
+                self._mpv.pause = not self._mpv.pause
 
     def next(self):
         if self.index + 1 < len(self.queue):
@@ -409,3 +415,4 @@ class Backend(GObject.Object):
             if user_agent:
                 self.mpv.http_header_fields = f"User-Agent: {user_agent}"
             self.mpv.loadfile(url, "replace")
+            self.mpv.pause = False
