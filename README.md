@@ -89,7 +89,33 @@ Sem login, busca e reprodução continuam funcionando.
   Ele é carregado com prioridade maior que o CSS interno (transparência, cores,
   raio das bordas, etc.).
 
-## 7. Integração com o desktop
+## 7. Painel do GNOME (extensão)
+
+O ícone na bandeja (SNI) virou um indicador no painel, estilo MediaLine:
+capa do álbum + "título · artista", ícone play/pause, e:
+
+- clique esquerdo: abre o popup GTK (busca, fila, playlists, volume, seek)
+- clique do meio: play/pause
+- scroll: volume do app
+- clique direito: menu (abrir, tocar/pausar, próxima, anterior, sair)
+
+Instalação (symlink para o repo):
+
+```bash
+./install-extension.sh
+gnome-extensions enable ytmtray@yan
+```
+
+O shell **cacheia o módulo ESM**: mudou o `extension.js`, precisa
+logout/login para carregar. Habilitar/desabilitar não recarrega.
+
+Com a extensão ativa, o `run.sh` exporta `YTMTRAY_NO_TRAY=1` e o ícone SNI
+não é criado (sem duplicidade). Para voltar ao tray: `YTMTRAY_NO_TRAY=0 ./run.sh`.
+
+MediaLine e ytmtray mostram o mesmo player no painel ao mesmo tempo —
+use um: `gnome-extensions disable medialine@funinkina.co.in`.
+
+## 8. Integração com o desktop
 
 - `.desktop`: `~/.local/share/applications/dev.yan.ytmtray.desktop`
 - Autostart: `~/.config/autostart/ytmtray.desktop` (apague para desativar)

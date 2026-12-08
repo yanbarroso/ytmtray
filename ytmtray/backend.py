@@ -299,6 +299,9 @@ class Backend(GObject.Object):
                 details = info.get("videoDetails") or {}
                 track.title = details.get("title") or info.get("title") or vid
                 author = details.get("author") or ""
+                thumbs = (details.get("thumbnail") or {}).get("thumbnails") or []
+                if thumbs:
+                    track.thumbnail = thumbs[-1].get("url", "")
                 names = [a.get("name", "") for a in info.get("artists") or []]
                 track.artist = ", ".join(n for n in names if n) or author
             except Exception:
