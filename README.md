@@ -3,10 +3,13 @@
 Player leve de YouTube Music para Ubuntu/GNOME: ícone na bandeja, popup compacto
 (GTK4 + libadwaita) e áudio pelo mpv (libmpv, sem Electron, sem WebView).
 
-Popup: busca geral com debounce (músicas, artistas, álbuns e playlists e chips
-de filtro), fila com rádio do YouTube Music, shuffle/repeat, curtir, fila com
-drag and drop e "tocar a seguir", capa, progresso com seek, volume com % e
-ícone por nível. Ao tocar uma música da busca, o app monta a fila com as sugestões
+Popup: busca com debounce e chips de filtro por categoria (músicas, artistas,
+álbuns, playlists), view de detalhe com "tocar tudo"/"embaralhar", menu ⋯ por
+item (tocar a seguir, adicionar à fila/playlist, ir para artista/álbum), modo
+compacto do player nas abas Buscar/Playlists, fila com faixa atual no topo,
+ações no hover, drag and drop, limpar fila e rodapé com duração total.
+Shuffle/repeat (off/all/one) e curtir com destaque de acento; capa, progresso
+com seek, volume com % e ícone por nível. Ao tocar uma música da busca, o app monta a fila com as sugestões
 do YouTube Music (a mesma rádio do site). MPRIS integrado (teclas de mídia e
 widget "Tocando agora" do GNOME). O login é validado no início da sessão: se
 os cookies estiverem velhos, aparece aviso na aba Playlists e uma notificação.

@@ -34,6 +34,8 @@ class Track:
     album: str = ""
     duration: int = 0
     thumbnail: str = ""
+    artist_id: str = ""
+    album_id: str = ""
 
     @property
     def url(self) -> str:
@@ -43,17 +45,23 @@ class Track:
 def _track_from_api(item: dict) -> Track:
     artists = item.get("artists") or []
     artist = ", ".join(a.get("name", "") for a in artists if isinstance(a, dict))
+    artist_id = next(
+        (a.get("id") for a in artists if isinstance(a, dict) and a.get("id")), ""
+    )
+    album = item.get("album")
+    album_name = album.get("name", "") if isinstance(album, dict) else (album or "")
+    album_id = album.get("id", "") if isinstance(album, dict) else ""
     thumbs = item.get("thumbnails") or []
     thumb = thumbs[-1]["url"] if thumbs else ""
     return Track(
         video_id=item.get("videoId", ""),
         title=item.get("title", "?"),
         artist=artist,
-        album=(item.get("album") or {}).get("name", "")
-        if isinstance(item.get("album"), dict)
-        else (item.get("album") or ""),
+        album=album_name,
         duration=int(item.get("duration_seconds") or 0),
         thumbnail=thumb,
+        artist_id=artist_id,
+        album_id=album_id,
     )
 
 
@@ -248,6 +256,41 @@ class Backend(GObject.Object):
                         (item.get("title") or "?", browse, item.get("author") or "")
                     )
             return songs, artists, albums, playlists
+
+        self._async(work, done=done)
+
+    def search_filter(self, query: str, kind: str, done):
+        """Busca de uma categoria só (chips da aba Buscar)."""
+
+        def work():
+            yt = self._ensure_yt()
+            if kind == "songs":
+                res = yt.search(query, filter="songs", limit=20)
+                return [_track_from_api(i) for i in res if i.get("videoId")]
+            if kind == "artists":
+                out = []
+                for i in yt.search(query, filter="artists", limit=20):
+                    bid = i.get("browseId")
+                    if bid:
+                        out.append((i.get("artist") or i.get("title") or "?", bid))
+                return out
+            if kind == "albums":
+                out = []
+                for i in yt.search(query, filter="albums", limit=20):
+                    bid = i.get("browseId")
+                    if bid:
+                        by = ", ".join(
+                            a.get("name", "") for a in i.get("artists") or []
+                            if isinstance(a, dict)
+                        )
+                        out.append((i.get("title") or "?", bid, by))
+                return out
+            out = []
+            for i in yt.search(query, filter="playlists", limit=20):
+                bid = i.get("browseId") or ""
+                if bid.startswith("VL"):
+                    out.append((i.get("title") or "?", bid, i.get("author") or ""))
+            return out
 
         self._async(work, done=done)
 
@@ -531,6 +574,35 @@ class Backend(GObject.Object):
 
     def set_shuffle(self, on: bool):
         self.shuffle = bool(on)
+
+    def clear_queue(self):
+        self.queue = []
+        self.index = -1
+        if self._mpv:
+            try:
+                self._mpv.command("stop")
+            except Exception:
+                pass
+        self.emit("queue-changed")
+
+    @property
+    def queue_duration(self) -> int:
+        return sum(t.duration for t in self.queue)
+
+    def insert_next(self, track: Track):
+        if not self.queue:
+            self.play_now(track)
+            return
+        self.queue.insert(self.index + 1, track)
+        self.emit("queue-changed")
+        self.prefetch(self.queue[self.index + 1 : self.index + 3])
+
+    def add_to_playlist(self, playlist_id: str, video_id: str, done=None):
+        def work():
+            self._ensure_yt().add_playlist_items(playlist_id, [video_id])
+            return True
+
+        self._async(work, done=done)
 
     def play_next(self, index: int):
         """Move a faixa para logo depois da atual."""
