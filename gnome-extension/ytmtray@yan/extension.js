@@ -30,6 +30,7 @@ class YtmIndicator extends PanelMenu.Button {
         this._hasArt = false;
         this._lastKey = '';
         this._watcherId = 0;
+        this._scrollAccum = 0;
 
         const box = new St.BoxLayout({
             style_class: 'panel-status-indicators-box',
@@ -97,19 +98,36 @@ class YtmIndicator extends PanelMenu.Button {
             const type = event.type();
             if (type === Clutter.EventType.BUTTON_PRESS) {
                 const button = event.get_button();
-                if (button === 1) {
+                console.error(`[ytmtray-ext] clique botao=${button}`);
+                if (button === Clutter.BUTTON_PRIMARY) {
                     this._activateApp();
                     return Clutter.EVENT_STOP;
                 }
-                if (button === 2) {
+                if (button === Clutter.BUTTON_MIDDLE) {
                     this._call('PlayPause');
                     return Clutter.EVENT_STOP;
                 }
                 return Clutter.EVENT_PROPAGATE;  // botão direito abre o menu
             }
             if (type === Clutter.EventType.SCROLL) {
-                const up = event.get_scroll_direction() === Clutter.ScrollDirection.UP;
-                this._nudgeVolume(up ? 5 : -5);
+                const dir = event.get_scroll_direction();
+                let delta = 0;
+                if (dir === Clutter.ScrollDirection.UP) {
+                    delta = 5;
+                } else if (dir === Clutter.ScrollDirection.DOWN) {
+                    delta = -5;
+                } else if (dir === Clutter.ScrollDirection.SMOOTH) {
+                    // Wayland entrega scroll suave; acumula até um "dente"
+                    const [, dy] = event.get_scroll_delta();
+                    this._scrollAccum += dy;
+                    if (Math.abs(this._scrollAccum) < 1.0)
+                        return Clutter.EVENT_STOP;
+                    delta = this._scrollAccum < 0 ? 5 : -5;
+                    this._scrollAccum = 0;
+                }
+                console.error(`[ytmtray-ext] scroll dir=${dir} delta=${delta}`);
+                if (delta)
+                    this._nudgeVolume(delta);
                 return Clutter.EVENT_STOP;
             }
             return Clutter.EVENT_PROPAGATE;
@@ -140,12 +158,16 @@ class YtmIndicator extends PanelMenu.Button {
 
     _call(method) {
         Gio.DBus.session.call(
-            PLAYER, PLAYER_PATH, PLAYER_IFACE, method, null,
-            Gio.DBusCallFlags.NONE, -1, null, null);
-        GLib.timeout_add(GLib.PRIORITY_DEFAULT, 400, () => {
-            this._update();
-            return GLib.SOURCE_REMOVE;
-        });
+            PLAYER, PLAYER_PATH, PLAYER_IFACE, method, null, null,
+            Gio.DBusCallFlags.NONE, -1, null,
+            (_src, res) => {
+                try {
+                    Gio.DBus.session.call_finish(res);
+                } catch (e) {
+                    console.error(`[ytmtray-ext] ${method} falhou: ${e.message}`);
+                }
+                this._update();
+            });
     }
 
     _nudgeVolume(delta) {
@@ -154,18 +176,43 @@ class YtmIndicator extends PanelMenu.Button {
             new GLib.Variant('(ss)', [PLAYER_IFACE, 'Volume']), null,
             Gio.DBusCallFlags.NONE, -1, null,
             (_src, res) => {
+                let current = 0.7;
                 try {
                     const [variant] = Gio.DBus.session.call_finish(res).recursiveUnpack();
-                    const current = variant ?? 0.7;
-                    const value = Math.min(1, Math.max(0, current + delta / 100));
-                    Gio.DBus.session.call(
-                        PLAYER, PLAYER_PATH, 'org.freedesktop.DBus.Properties', 'Set',
-                        new GLib.Variant('(ssv)', [
-                            PLAYER_IFACE, 'Volume', new GLib.Variant('d', value),
-                        ]),
-                        Gio.DBusCallFlags.NONE, -1, null, null);
-                } catch (_e) {}
+                    current = typeof variant === 'number' ? variant : 0.7;
+                } catch (e) {
+                    console.error(`[ytmtray-ext] volume get falhou: ${e.message}`);
+                }
+                const value = Math.min(1, Math.max(0, current + delta / 100));
+                Gio.DBus.session.call(
+                    PLAYER, PLAYER_PATH, 'org.freedesktop.DBus.Properties', 'Set',
+                    new GLib.Variant('(ssv)', [
+                        PLAYER_IFACE, 'Volume', new GLib.Variant('d', value),
+                    ]),
+                    null, Gio.DBusCallFlags.NONE, -1, null,
+                    (_s2, res2) => {
+                        try {
+                            Gio.DBus.session.call_finish(res2);
+                        } catch (e) {
+                            console.error(`[ytmtray-ext] volume set falhou: ${e.message}`);
+                        }
+                        this._showOsd(value);
+                        this._update();
+                    });
             });
+    }
+
+    _showOsd(level) {
+        // mesmo OSD do GNOME que o MediaLine usa
+        const name = level === 0 ? 'audio-volume-muted-symbolic'
+            : level < 0.34 ? 'audio-volume-low-symbolic'
+                : level < 0.67 ? 'audio-volume-medium-symbolic'
+                    : 'audio-volume-high-symbolic';
+        try {
+            Main.osdWindowManager.showAll(new Gio.ThemedIcon({name}), null, level, 1.0);
+        } catch (e) {
+            console.error(`[ytmtray-ext] osd falhou: ${e.message}`);
+        }
     }
 
     _activateApp() {
@@ -252,7 +299,7 @@ class YtmIndicator extends PanelMenu.Button {
 
 export default class YtmTrayExtension extends Extension {
     enable() {
-        console.error(`[ytmtray-ext] enable uuid=${this.uuid}`);
+        console.error(`[ytmtray-ext] v5 enable uuid=${this.uuid}`);
         this._indicator?.destroy();
         this._indicator = new YtmIndicator();
         Main.panel.addToStatusArea(this.uuid, this._indicator, 0, 'right');
