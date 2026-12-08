@@ -32,6 +32,8 @@ class YtmIndicator extends PanelMenu.Button {
         this._hasArt = false;
         this._lastKey = '';
         this._watcherId = 0;
+        this._winCreatedId = 0;
+        this._mapId = 0;
         this._scrollAccum = 0;
 
         const box = new St.BoxLayout({
@@ -73,6 +75,14 @@ class YtmIndicator extends PanelMenu.Button {
             if (actor)
                 actor.opacity = 0;
             this._placeWindow(win);
+        });
+
+        // remapeamentos (fechar com Esc e abrir de novo) passam por aqui
+        this._mapId = global.window_manager.connect('map', (_wm, actor) => {
+            if (!this._isOurs(actor.meta_window))
+                return;
+            actor.opacity = 0;
+            this._placeWindow(actor.meta_window);
         });
 
         this._timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1000, () => {
@@ -362,6 +372,10 @@ class YtmIndicator extends PanelMenu.Button {
         if (this._winCreatedId) {
             global.display.disconnect(this._winCreatedId);
             this._winCreatedId = 0;
+        }
+        if (this._mapId) {
+            global.window_manager.disconnect(this._mapId);
+            this._mapId = 0;
         }
         this._polling = false;
         super.destroy();
