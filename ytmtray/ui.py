@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import glob
 import os
 
 from gi.repository import Gdk, GLib, Gtk, Pango
@@ -378,9 +379,17 @@ class Popup(Gtk.Window):
         try:
             cache = os.path.join(GLib.get_user_cache_dir(), "ytmtray")
             os.makedirs(cache, exist_ok=True)
-            path = os.path.join(cache, "cover.img")
+            # nome por faixa: artUrl igual em toda faixa nao recarrega a capa
+            # no indicador do painel (que compara a URL)
+            path = os.path.join(cache, f"cover-{video_id}.img")
             with open(path, "wb") as fh:
                 fh.write(data)
+            # cache sem poda cresce ~100 MB/mes; mantem as 32 mais recentes
+            covers = sorted(
+                glob.glob(os.path.join(cache, "cover-*.img")), key=os.path.getmtime
+            )
+            for old in covers[:-32]:
+                os.unlink(old)
             self.backend.set_art(GLib.filename_to_uri(path, None) if hasattr(GLib, "filename_to_uri") else "file://" + path)
         except Exception:
             pass
