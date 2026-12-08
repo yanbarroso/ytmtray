@@ -187,6 +187,9 @@ class Backend(GObject.Object):
                 idle=True,
                 ytdl_format="bestaudio/best",
                 cache="yes",
+                demuxer_max_bytes=10_000_000,
+                demuxer_max_backlog=3,
+                demuxer_readahead_secs=5,
                 volume=70,
                 audio_client_name="ytmtray",
                 # YouTube exige PO token: o yt-dlp do venv tem o plugin
@@ -333,13 +336,23 @@ class Backend(GObject.Object):
     # ---------- resolução de stream (yt-dlp) em background ----------
 
     def _resolve(self, track: Track) -> tuple[str, str] | None:
-        try:
-            import yt_dlp
+        """Resolve em subprocesso: importar yt_dlp no processo custa ~80 MB."""
+        import json
+        import subprocess
 
-            with yt_dlp.YoutubeDL(
-                {"quiet": True, "no_warnings": True, "format": "bestaudio/best"}
-            ) as ydl:
-                info = ydl.extract_info(track.url, download=False)
+        try:
+            proc = subprocess.run(
+                [
+                    _ytdlp_path(), "-j", "--no-warnings",
+                    "-f", "bestaudio/best", track.url,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=45,
+            )
+            if proc.returncode != 0 or not proc.stdout:
+                raise RuntimeError((proc.stderr or "yt-dlp falhou")[:120])
+            info = json.loads(proc.stdout)
             headers = info.get("http_headers") or {}
             return info["url"], headers.get("User-Agent", "")
         except Exception as exc:
