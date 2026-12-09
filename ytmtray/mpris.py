@@ -27,7 +27,7 @@ def _run(backend: Backend, app=None):
     except Exception:
         return
 
-    from mpris_server import PlayState, PlayerAdapter, Server
+    from mpris_server import EventAdapter, PlayState, PlayerAdapter, Server
     from mpris_server.mpris.metadata import MetadataEntries
 
     class Adapter(PlayerAdapter):
@@ -101,10 +101,14 @@ def _run(backend: Backend, app=None):
             return bool(backend.snapshot["title"])
 
         def can_go_next(self):
-            return True
+            q = backend.queue
+            i = backend.current_index
+            return len(q) > 1 and (
+                backend.shuffle or backend.repeat != "off" or i < len(q) - 1
+            )
 
         def can_go_previous(self):
-            return True
+            return backend.current_index > 0
 
         def can_seek(self):
             return backend.snapshot["duration"] > 0
@@ -180,9 +184,30 @@ def _run(backend: Backend, app=None):
 
     try:
         server = Server("ytmtray", adapter=Adapter())
+        events = EventAdapter(root=server.root, player=server.player)
+        server.set_event_adapter(events)
         loop = asyncio.new_event_loop()
         asyncio.set_event_loop(loop)
-        loop.run_until_complete(server.publish())
+        server.publish()
+
+        def hook(name, value=None):
+            """Chamado da thread principal; emite no loop do MPRIS."""
+
+            def run():
+                try:
+                    if name == "seek":
+                        events.on_seek(int(value))
+                    else:
+                        getattr(events, f"on_{name}")()
+                except Exception:
+                    pass
+
+            try:
+                loop.call_soon_threadsafe(run)
+            except RuntimeError:
+                pass
+
+        backend.mpris_hook = hook
         loop.run_forever()
     except Exception:
         return

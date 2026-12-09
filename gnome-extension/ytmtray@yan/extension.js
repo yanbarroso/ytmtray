@@ -31,6 +31,8 @@ class YtmIndicator extends PanelMenu.Button {
         this._artUrl = null;
         this._hasArt = false;
         this._watcherId = 0;
+        this._propsSubId = 0;
+        this._props = {};
         this._winCreatedId = 0;
         this._mapId = 0;
         this._placeTimer = 0;
@@ -85,10 +87,24 @@ class YtmIndicator extends PanelMenu.Button {
             this._placeWindow(actor.meta_window);
         });
 
-        this._timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 1000, () => {
-            this._update();
-            return GLib.SOURCE_CONTINUE;
-        });
+        // atualização instantânea: MPRIS emite PropertiesChanged
+        this._propsSubId = Gio.DBus.session.signal_subscribe(
+            PLAYER,
+            'org.freedesktop.DBus.Properties',
+            'PropertiesChanged',
+            PLAYER_PATH,
+            PLAYER_IFACE,
+            Gio.DBusSignalFlags.NONE,
+            (_conn, _sender, _path, _iface, _signal, params) => {
+                const [, changed] = params.recursiveUnpack();
+                Object.assign(this._props, changed);
+                // ainda sem o GetAll inicial: poll traz o resto
+                if (!('PlaybackStatus' in this._props)) {
+                    this._poll();
+                    return;
+                }
+                this._render(this._props);
+            });
     }
 
     _buildMenu() {
@@ -170,9 +186,11 @@ class YtmIndicator extends PanelMenu.Button {
                 this._polling = false;
                 this._present = true;
                 try {
-                    this._render(Gio.DBus.session.call_finish(res).recursiveUnpack()[0]);
+                    this._props = Gio.DBus.session.call_finish(res).recursiveUnpack()[0];
+                    this._render(this._props);
                 } catch (e) {
                     this._present = false;
+                    this._props = {};
                     this._render({});
                 }
             });
@@ -356,13 +374,15 @@ class YtmIndicator extends PanelMenu.Button {
     }
 
     destroy() {
-        if (this._timer) {
-            GLib.source_remove(this._timer);
-            this._timer = 0;
+        if (this._propsSubId) {
+            Gio.DBus.session.signal_unsubscribe(this._propsSubId);
+            this._propsSubId = 0;
         }
         if (this._watcherId) {
             Gio.bus_unwatch_name(this._watcherId);
             this._watcherId = 0;
+        this._propsSubId = 0;
+        this._props = {};
         }
         if (this._winCreatedId) {
             global.display.disconnect(this._winCreatedId);
@@ -371,7 +391,10 @@ class YtmIndicator extends PanelMenu.Button {
         if (this._mapId) {
             global.window_manager.disconnect(this._mapId);
             this._mapId = 0;
-        this._placeTimer = 0;
+        }
+        if (this._placeTimer) {
+            GLib.source_remove(this._placeTimer);
+            this._placeTimer = 0;
         }
         this._polling = false;
         super.destroy();

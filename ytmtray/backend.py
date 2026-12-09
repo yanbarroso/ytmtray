@@ -52,8 +52,12 @@ def _track_from_api(item: dict) -> Track:
     album = item.get("album")
     album_name = album.get("name", "") if isinstance(album, dict) else (album or "")
     album_id = album.get("id", "") if isinstance(album, dict) else ""
-    thumbs = item.get("thumbnails") or []
-    thumb = thumbs[-1]["url"] if thumbs else ""
+    # itens da rádio (get_watch_playlist) usam "thumbnail" (lista ou string)
+    thumbs = item.get("thumbnails") or item.get("thumbnail") or []
+    if isinstance(thumbs, str):
+        thumb = thumbs
+    else:
+        thumb = thumbs[-1].get("url", "") if thumbs else ""
     return Track(
         video_id=item.get("videoId", ""),
         title=item.get("title", "?"),
@@ -173,6 +177,11 @@ class Backend(GObject.Object):
         self.index = -1
         self._mpv = None
         self._lock = threading.Lock()
+        self._yt_lock = threading.Lock()
+        # faixas cujo stream já foi re-resolvido uma vez após erro
+        self._retried: set[str] = set()
+        # callback opcional (mpris) para emitir PropertiesChanged
+        self.mpris_hook = None
         self._mixer = _StreamVolume(70)
         self._mixer.start()
         # video_id -> (url, user-agent, timestamp); URLs do YouTube expiram
@@ -181,6 +190,7 @@ class Backend(GObject.Object):
         self._generation = 0
         self.repeat = "off"
         self.shuffle = False
+        self._last_volume = 70
         self._liked: set[str] = set()
         # cache para a thread do MPRIS (evita tocar no mpv fora da thread principal)
         self.snapshot = {
@@ -196,6 +206,7 @@ class Backend(GObject.Object):
 
     def update_snapshot(self):
         track = self.current
+        prev = self.snapshot.copy()
         self.snapshot.update(
             title=track.title if track else "",
             artist=track.artist if track else "",
@@ -205,22 +216,43 @@ class Backend(GObject.Object):
             position=self.time_pos,
             playing=self.playing,
         )
+        if not self.mpris_hook:
+            return
+        if prev["playing"] != self.snapshot["playing"]:
+            self.mpris_hook("playback")
+        if any(
+            prev[key] != self.snapshot[key]
+            for key in ("title", "artist", "album", "video_id", "duration")
+        ):
+            self.mpris_hook("title")
+        # cobre também o slider do sistema (Gvc), que não passa pelo setter
+        vol = self.volume
+        if vol != self._last_volume:
+            self._last_volume = vol
+            self.mpris_hook("volume")
 
     def set_art(self, path: str):
+        if self.snapshot.get("art") == path:
+            return
         self.snapshot["art"] = path
+        if self.mpris_hook:
+            self.mpris_hook("title")
 
     # ---------- ytmusicapi ----------
 
     def _ensure_yt(self):
-        if self.yt is None:
-            from ytmusicapi import YTMusic
+        if self.yt is not None:
+            return self.yt
+        with self._yt_lock:
+            if self.yt is None:
+                from ytmusicapi import YTMusic
 
-            if os.path.exists(BROWSER_JSON):
-                self.yt = YTMusic(BROWSER_JSON)
-                self.auth = True
-            else:
-                self.yt = YTMusic()
-                self.auth = False
+                if os.path.exists(BROWSER_JSON):
+                    self.yt = YTMusic(BROWSER_JSON)
+                    self.auth = True
+                else:
+                    self.yt = YTMusic()
+                    self.auth = False
         return self.yt
 
     def _async(self, fn, *args, done=None):
@@ -674,7 +706,14 @@ class Backend(GObject.Object):
         return video_id in self._liked
 
     def _on_end_file(self, event):
-        if not isinstance(event, dict) or event.get("reason") != "eof":
+        if not isinstance(event, dict):
+            return
+        reason = event.get("reason")
+        if reason == "error":
+            # URL do cache pode ter expirado/403: descarta e resolve de novo
+            GLib.idle_add(self._retry_stream)
+            return
+        if reason != "eof":
             return
 
         def advance():
@@ -694,9 +733,20 @@ class Backend(GObject.Object):
 
         GLib.idle_add(advance)
 
+    def _retry_stream(self):
+        track = self.current
+        if track is None or track.video_id in self._retried:
+            return False
+        self._retried.add(track.video_id)
+        self._streams.pop(track.video_id, None)
+        self._play_index(self.index)
+        return False
+
     def seek(self, seconds: float):
         if self._mpv:
             self._mpv.time_pos = max(0.0, seconds)
+            if self.mpris_hook:
+                self.mpris_hook("seek", int(max(0.0, seconds) * 1_000_000))
 
     # ---------- resolução de stream (yt-dlp) em background ----------
 

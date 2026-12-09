@@ -1,15 +1,16 @@
 """Testes das partes puras/lógicas: fila, cache, auth e argumentos."""
 
+import os
 import sys
 import time
 import unittest
 
-sys.path.insert(0, "/home/souza/projects/pessoal/ytmtray")
+sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from gi.repository import GLib
 
 from ytmtray.auth import _from_curl
-from ytmtray.backend import Backend, Track
+from ytmtray.backend import Backend, Track, _track_from_api
 from ytmtray.main import _split_args
 
 
@@ -53,6 +54,13 @@ class QueueLogicTest(unittest.TestCase):
         self.assertEqual(self.b.queue, [])
         self.assertEqual(self.b.index, -1)
 
+    def test_remove_depois_da_atual_nao_toca(self):
+        self.b.index = 1
+        self.b.remove(3)
+        self.assertEqual(self.b.index, 1)
+        self.assertEqual(self.played, [])
+        self.assertEqual(len(self.b.queue), 3)
+
     def test_play_next_move_para_depois_da_atual(self):
         self.b.index = 1
         self.b.play_next(3)
@@ -80,6 +88,26 @@ class QueueLogicTest(unittest.TestCase):
         self.assertIsNone(self.b._cached_stream("v"))
         self.assertNotIn("v", self.b._streams)
 
+    def test_cache_respeita_limite(self):
+        for i in range(self.b._STREAM_MAX):
+            self.b._streams[f"v{i}"] = ("u", "a", float(i))
+        self.b._store_stream("new", ("u", "a"))
+        self.assertEqual(len(self.b._streams), self.b._STREAM_MAX)
+        self.assertNotIn("v0", self.b._streams)
+        self.assertIn("new", self.b._streams)
+
+    def test_retry_stream_so_uma_vez(self):
+        self.b.queue = [Track("v1", "t1")]
+        self.b.index = 0
+        self.b._store_stream("v1", ("url", "ua"))
+        calls = []
+        self.b._play_index = lambda i: calls.append(i)
+        self.b._retry_stream()
+        self.assertNotIn("v1", self.b._streams)
+        self.assertEqual(calls, [0])
+        self.b._retry_stream()
+        self.assertEqual(calls, [0])
+
     def test_like_falha_chama_done_false(self):
         def boom():
             raise RuntimeError("sem login")
@@ -95,6 +123,72 @@ class QueueLogicTest(unittest.TestCase):
         GLib.timeout_add_seconds(2, loop.quit)
         loop.run()
         self.assertEqual(results, [False])
+
+
+
+class _MpvStub:
+    """Dublê do mpv: só o que o snapshot lê."""
+
+    def __init__(self):
+        self.pause = True
+        self.time_pos = 0.0
+        self.duration = 0.0
+        self.volume = 70
+
+
+class SnapshotTest(unittest.TestCase):
+    def setUp(self):
+        self.b = Backend()
+        self.events = []
+        self.b.mpris_hook = lambda *args: self.events.append(args)
+        self.b._mpv = _MpvStub()
+
+    def test_snapshot_emite_title_e_playback_uma_vez(self):
+        self.b.queue = [Track("v1", "Song", "Art", duration=100)]
+        self.b.index = 0
+        self.b._mpv.pause = False
+        self.b.update_snapshot()
+        self.assertIn(("playback",), self.events)
+        self.assertIn(("title",), self.events)
+        self.events.clear()
+        self.b.update_snapshot()
+        self.assertEqual(self.events, [])
+
+    def test_art_so_emite_quando_muda(self):
+        self.b.set_art("file:///a")
+        self.b.set_art("file:///a")
+        self.assertEqual(self.events, [("title",)])
+
+    def test_volume_emite_quando_snapshot_detecta(self):
+        self.b.volume = 55
+        self.b.update_snapshot()
+        self.assertIn(("volume",), self.events)
+        self.events.clear()
+        self.b.update_snapshot()
+        self.assertEqual(self.events, [])
+
+    def test_seek_emite_microssegundos(self):
+        self.b.seek(12.5)
+        self.assertEqual(self.events[-1], ("seek", 12500000))
+
+
+class TrackParseTest(unittest.TestCase):
+    def test_thumbnail_em_todas_as_formas(self):
+        # busca: lista "thumbnails"
+        self.assertEqual(
+            _track_from_api({"videoId": "a", "thumbnails": [{"url": "u1"}]}).thumbnail,
+            "u1",
+        )
+        # rádio (get_watch_playlist): "thumbnail" também é lista de dicts
+        self.assertEqual(
+            _track_from_api({"videoId": "b", "thumbnail": [{"url": "u2"}]}).thumbnail,
+            "u2",
+        )
+        # variação: "thumbnail" como string
+        self.assertEqual(
+            _track_from_api({"videoId": "c", "thumbnail": "u3"}).thumbnail, "u3"
+        )
+        self.assertEqual(_track_from_api({"videoId": "d"}).thumbnail, "")
 
 
 class AuthArgsTest(unittest.TestCase):
