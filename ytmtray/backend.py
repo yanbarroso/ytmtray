@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import sys
 import threading
+import time
 import urllib.request
 from dataclasses import dataclass
 
@@ -77,6 +78,10 @@ class _StreamVolume:
         self._stream = None
         self.ok = False
         self._vol = max(0, min(100, int(initial)))
+
+    @property
+    def has_stream(self) -> bool:
+        return self._stream is not None
 
     def start(self):
         """Chamar da thread principal, com o loop GLib já rodando."""
@@ -170,7 +175,8 @@ class Backend(GObject.Object):
         self._lock = threading.Lock()
         self._mixer = _StreamVolume(70)
         self._mixer.start()
-        self._streams: dict[str, tuple[str, str]] = {}  # video_id -> (url, user-agent)
+        # video_id -> (url, user-agent, timestamp); URLs do YouTube expiram
+        self._streams: dict[str, tuple[str, str, float]] = {}
         self._inflight: set[str] = set()
         self._generation = 0
         self.repeat = "off"
@@ -222,10 +228,10 @@ class Backend(GObject.Object):
             try:
                 result = fn(*args)
             except Exception as exc:  # rede, parse, auth expirada
-                GObject.idle_add(self.emit, "error", f"{type(exc).__name__}: {exc}")
+                GLib.idle_add(self.emit, "error", f"{type(exc).__name__}: {exc}")
                 return
             if done:
-                GObject.idle_add(done, result)
+                GLib.idle_add(done, result)
 
         threading.Thread(target=run, daemon=True).start()
 
@@ -447,7 +453,11 @@ class Backend(GObject.Object):
 
     @volume.setter
     def volume(self, value: int):
+        value = max(0, min(100, int(value)))
         self._mixer.value = value
+        # sem Gvc (ou antes do stream existir) o mpv precisa atenuar
+        if self._mpv and (not self._mixer.ok or not self._mixer.has_stream):
+            self._mpv.volume = value
 
     # comandos
     def play_now(self, track: Track):
@@ -477,12 +487,23 @@ class Backend(GObject.Object):
     def remove(self, index: int):
         if not (0 <= index < len(self.queue)):
             return
+        was_current = index == self.index
         self.queue.pop(index)
         if index < self.index:
             self.index -= 1
-        elif index == self.index:
+        elif was_current:
             self.index = min(index, len(self.queue) - 1)
         self.emit("queue-changed")
+        if was_current:
+            if self.queue:
+                self._play_index(self.index)
+            elif self._mpv:
+                # nada mais na fila: para a faixa removida
+                try:
+                    self._mpv.command("stop")
+                except Exception:
+                    pass
+                self.index = -1
 
     def move(self, src: int, dst: int):
         n = len(self.queue)
@@ -525,9 +546,18 @@ class Backend(GObject.Object):
                 track.artist = ", ".join(n for n in names if n) or author
             except Exception:
                 pass
-            self.emit("queue-changed")
+            GLib.idle_add(self.emit, "queue-changed")
 
         threading.Thread(target=fill, daemon=True).start()
+
+    def stop(self):
+        """MPRIS Stop: pausa e volta ao início, sem alternar estado."""
+        if self._mpv:
+            self._mpv.pause = True
+            try:
+                self._mpv.time_pos = 0
+            except Exception:
+                pass
 
     def toggle(self):
         if self._mpv:
@@ -618,18 +648,27 @@ class Backend(GObject.Object):
             return
 
         def work():
-            self._ensure_yt().rate_song(video_id, "LIKE" if on else "INDIFFERENT")
-            return on
-
-        def applied(value):
-            if value:
+            self._ensure_yt().rate_song(
+                video_id, "LIKE" if on else "INDIFFERENT"
+            )
+            if on:
                 self._liked.add(video_id)
             else:
                 self._liked.discard(video_id)
-            if done:
-                done(value)
+            return True
 
-        self._async(work, done=applied)
+        def run():
+            ok = False
+            try:
+                ok = work()
+            except Exception as exc:
+                GLib.idle_add(
+                    self.emit, "error", f"{type(exc).__name__}: {exc}"[:120]
+                )
+            if done:
+                GLib.idle_add(done, ok)
+
+        threading.Thread(target=run, daemon=True).start()
 
     def is_liked(self, video_id: str) -> bool:
         return video_id in self._liked
@@ -682,20 +721,43 @@ class Backend(GObject.Object):
             headers = info.get("http_headers") or {}
             return info["url"], headers.get("User-Agent", "")
         except Exception as exc:
-            GObject.idle_add(self.emit, "error", f"resolve: {type(exc).__name__}")
+            GLib.idle_add(self.emit, "error", f"resolve: {type(exc).__name__}")
             return None
+
+    _STREAM_TTL = 5 * 3600  # URLs do googlevideo expiram (~6 h)
+    _STREAM_MAX = 300
+
+    def _store_stream(self, video_id: str, result):
+        self._streams[video_id] = (result[0], result[1], time.time())
+        if len(self._streams) > self._STREAM_MAX:
+            oldest = sorted(self._streams, key=lambda k: self._streams[k][2])
+            for key in oldest[: len(self._streams) - self._STREAM_MAX]:
+                self._streams.pop(key, None)
+
+    def _cached_stream(self, video_id: str):
+        item = self._streams.get(video_id)
+        if not item:
+            return None
+        if time.time() - item[2] > self._STREAM_TTL:
+            self._streams.pop(video_id, None)
+            return None
+        return item[0], item[1]
 
     def prefetch(self, tracks):
         """Resolve URLs em background para tocar sem espera."""
         for track in tracks:
-            if not track or track.video_id in self._streams or track.video_id in self._inflight:
+            if (
+                not track
+                or self._cached_stream(track.video_id)
+                or track.video_id in self._inflight
+            ):
                 continue
             self._inflight.add(track.video_id)
 
             def work(t=track):
                 result = self._resolve(t)
                 if result:
-                    self._streams[t.video_id] = result
+                    self._store_stream(t.video_id, result)
                 self._inflight.discard(t.video_id)
 
             threading.Thread(target=work, daemon=True).start()
@@ -707,7 +769,7 @@ class Backend(GObject.Object):
         self._generation += 1
         generation = self._generation
 
-        cached = self._streams.get(track.video_id)
+        cached = self._cached_stream(track.video_id)
         if cached:
             self._start_stream(cached, track)
             self.prefetch(self.queue[index + 1 : index + 3])
@@ -717,7 +779,7 @@ class Backend(GObject.Object):
             result = self._resolve(track)
             if not result:
                 return
-            self._streams[track.video_id] = result
+            self._store_stream(track.video_id, result)
 
             def apply():
                 if generation == self._generation:
@@ -725,7 +787,7 @@ class Backend(GObject.Object):
                     self.prefetch(self.queue[self.index + 1 : self.index + 3])
                 return False
 
-            GObject.idle_add(apply)
+            GLib.idle_add(apply)
 
         threading.Thread(target=work, daemon=True).start()
 

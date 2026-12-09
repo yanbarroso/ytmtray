@@ -176,7 +176,7 @@ def _run(backend: Backend, app=None):
 
         @staticmethod
         def _stop():
-            backend.toggle()
+            backend.stop()
 
     try:
         server = Server("ytmtray", adapter=Adapter())

@@ -30,10 +30,10 @@ class YtmIndicator extends PanelMenu.Button {
         this._present = false;
         this._artUrl = null;
         this._hasArt = false;
-        this._lastKey = '';
         this._watcherId = 0;
         this._winCreatedId = 0;
         this._mapId = 0;
+        this._placeTimer = 0;
         this._scrollAccum = 0;
 
         const box = new St.BoxLayout({
@@ -120,7 +120,6 @@ class YtmIndicator extends PanelMenu.Button {
             const type = event.type();
             if (type === Clutter.EventType.BUTTON_PRESS) {
                 const button = event.get_button();
-                console.error(`[ytmtray-ext] clique botao=${button}`);
                 if (button === Clutter.BUTTON_PRIMARY) {
                     this._hidePopupUntilPlaced();
                     this._activateApp();
@@ -149,7 +148,6 @@ class YtmIndicator extends PanelMenu.Button {
                     delta = this._scrollAccum < 0 ? 5 : -5;
                     this._scrollAccum = 0;
                 }
-                console.error(`[ytmtray-ext] scroll dir=${dir} delta=${delta}`);
                 if (delta)
                     this._nudgeVolume(delta);
                 return Clutter.EVENT_STOP;
@@ -283,7 +281,6 @@ class YtmIndicator extends PanelMenu.Button {
         const y = Math.max(mon.y, Math.round(iy + this.height + POPUP_GAP));
         win.move_frame(true, x, y);
         actor.opacity = 255;
-        console.error(`[ytmtray-ext] popup ${x},${y} icone ${ix},${iy}`);
         return true;
     }
 
@@ -292,7 +289,10 @@ class YtmIndicator extends PanelMenu.Button {
         if (win && this._placeWindow(win))
             return;
         if (tries > 0) {
-            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, () => {
+            if (this._placeTimer)
+                GLib.source_remove(this._placeTimer);
+            this._placeTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, () => {
+                this._placeTimer = 0;
                 this._placePopup(tries - 1);
                 return GLib.SOURCE_REMOVE;
             });
@@ -335,11 +335,6 @@ class YtmIndicator extends PanelMenu.Button {
         }
         this._toggleItem.label.text = status === 'Playing' ? 'Pausar' : 'Tocar';
 
-        const key = `${status}|${title}|${this._label.visible}|${this._hasArt}`;
-        if (key !== this._lastKey) {
-            this._lastKey = key;
-            console.error(`[ytmtray-ext] ${key}`);
-        }
     }
 
     _setArt(url) {
@@ -376,6 +371,7 @@ class YtmIndicator extends PanelMenu.Button {
         if (this._mapId) {
             global.window_manager.disconnect(this._mapId);
             this._mapId = 0;
+        this._placeTimer = 0;
         }
         this._polling = false;
         super.destroy();
@@ -384,13 +380,10 @@ class YtmIndicator extends PanelMenu.Button {
 
 export default class YtmTrayExtension extends Extension {
     enable() {
-        console.error(`[ytmtray-ext] v5 enable uuid=${this.uuid}`);
         this._indicator?.destroy();
         this._indicator = new YtmIndicator();
         // mesmo lugar do MediaLine: caixa da esquerda, depois do app menu
         Main.panel.addToStatusArea(this.uuid, this._indicator, 1, 'left');
-        const added = !!Main.panel.statusArea[this.uuid];
-        console.error(`[ytmtray-ext] no painel: ${added}`);
     }
 
     disable() {

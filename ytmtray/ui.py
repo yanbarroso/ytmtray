@@ -5,6 +5,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+import time
 
 from gi.repository import Gdk, GdkPixbuf, Gio, GLib, GObject, Gtk, Pango
 
@@ -130,6 +131,9 @@ class Popup(Gtk.Window):
         self._filter = "songs"
         self._query = ""
         self._playlists = []
+        self._playlists_loading = False
+        self._error_msg = ""
+        self._error_ts = 0.0
         self._compact = None
         self._expanded = False
         self._last_tab = "search"
@@ -350,7 +354,7 @@ class Popup(Gtk.Window):
         self.cover.set_content_fit(Gtk.ContentFit.COVER)
         self.cover.add_css_class("cover")
         self.cover.set_cursor(Gdk.Cursor.new_from_name("pointer"))
-        _click(self.cover, lambda: self.stack.set_visible_child_name("queue"))
+        _click(self.cover, lambda: self._open_tab("queue"))
         top.append(self.cover)
 
         texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
@@ -785,9 +789,22 @@ class Popup(Gtk.Window):
             more.set_popover(sub)
             box.append(more)
         else:
+            if self.backend.auth and not self._playlists_loading:
+                self._load_playlists()
+            text = (
+                "Adicionar à playlist (carregando…)"
+                if self.backend.auth
+                else "Adicionar à playlist (sem login)"
+            )
             box.append(self._menu_button(
-                "Adicionar à playlist (sem login)",
-                lambda: (self._show_error("Sem login: refaça o browser.json"), pop.popdown())))
+                text,
+                lambda: (
+                    self._show_error(
+                        "Playlists carregando…" if self.backend.auth
+                        else "Sem login: refaça o browser.json"
+                    ),
+                    pop.popdown(),
+                )))
 
         if track.artist_id:
             box.append(self._menu_button(
@@ -864,23 +881,17 @@ class Popup(Gtk.Window):
             _click(row, lambda t=track: self.backend.play_radio(t))
         return row
 
-    def _play_artist(self, channel_id, shuffle=False):
+    def _queue_loading(self):
+        """Garante a aba Fila construída antes de mexer nos widgets dela."""
+        self._ensure_page("queue")
         self._loading(self.queue_list)
-        self.stack.set_visible_child_name("queue")
-        self.backend.artist_tracks(
-            channel_id, lambda tracks: self._play_loaded(tracks, shuffle)
-        )
-
-    def _play_album(self, browse_id, shuffle=False):
-        self._loading(self.queue_list)
-        self.stack.set_visible_child_name("queue")
-        self.backend.album_tracks(
-            browse_id, lambda tracks: self._play_loaded(tracks, shuffle)
-        )
+        if not self._expanded:
+            self.set_expanded(True, tab="queue")
+        else:
+            self.stack.set_visible_child_name("queue")
 
     def _open_playlist(self, pid, shuffle=False):
-        self._loading(self.queue_list)
-        self.stack.set_visible_child_name("queue")
+        self._queue_loading()
         self.backend.playlist_tracks(
             pid, lambda tracks: self._play_loaded(tracks, shuffle)
         )
@@ -890,7 +901,7 @@ class Popup(Gtk.Window):
             self._show_error("Nada para tocar")
             return
         self.backend.play_tracks(tracks, shuffle)
-        self.stack.set_visible_child_name("queue")
+        self._open_tab("queue")
 
     # ---------- fila ----------
 
@@ -984,54 +995,73 @@ class Popup(Gtk.Window):
             self._apply_auth()
 
     def _apply_auth(self):
-        if not self._auth or not hasattr(self, "auth_lbl"):
+        if not self._auth:
             return
         ok, msg = self._auth
-        if ok:
-            self.auth_lbl.set_text("Login do YouTube Music: OK")
-            self._refresh_playlists()
-            return
-        self.auth_lbl.set_text(f"Login do YouTube Music: {msg}")
-        if not getattr(self, "_auth_notified", False):
-            self._auth_notified = True
-            app = self.get_application()
-            if app:
-                note = Gio.Notification.new("Login do YouTube Music")
-                note.set_body(
-                    "Sem acesso à biblioteca/playlists. Refaça o login (README → Login)."
+        if not ok:
+            if not getattr(self, "_auth_notified", False):
+                self._auth_notified = True
+                app = self.get_application()
+                if app:
+                    note = Gio.Notification.new("Login do YouTube Music")
+                    note.set_body(
+                        "Sem acesso à biblioteca/playlists. "
+                        "Refaça o login (README → Login)."
+                    )
+                    app.send_notification("ytmtray-auth", note)
+            if hasattr(self, "auth_lbl"):
+                self.auth_lbl.set_text(f"Login do YouTube Music: {msg}")
+                self._clear(self.playlist_list)
+                self._empty(
+                    self.playlist_list,
+                    "Gere ~/.config/ytmtray/browser.json e reinicie o app "
+                    "(veja README → Login).",
                 )
-                app.send_notification("ytmtray-auth", note)
+            return
+        if hasattr(self, "auth_lbl"):
+            self.auth_lbl.set_text("Login do YouTube Music: OK")
+        self._load_playlists()
+
+    def _load_playlists(self, force=False):
+        """Carrega a biblioteca uma vez e mantém cache para o menu ⋯."""
+        if not self.backend.auth or self._playlists_loading:
+            return
+        if self._playlists and not force:
+            if hasattr(self, "playlist_list"):
+                self._render_playlists()
+            return
+        self._playlists_loading = True
+
+        def show(items):
+            self._playlists_loading = False
+            self._playlists = list(items)
+            if hasattr(self, "playlist_list"):
+                self._render_playlists()
+
+        self.backend.library_playlists(show)
+
+    def _render_playlists(self):
         self._clear(self.playlist_list)
-        self._empty(
-            self.playlist_list,
-            "Gere ~/.config/ytmtray/browser.json e reinicie o app "
-            "(veja README → Login).",
-        )
+        if not self._playlists:
+            self._empty(self.playlist_list, "Nenhuma playlist na biblioteca")
+            return
+        for title, pid, count in self._playlists:
+            label = f"{title}  ·  {count}" if count else title
+            self.playlist_list.append(
+                self._simple_row(
+                    label,
+                    lambda p=pid: self._open_playlist(p),
+                    shuffle_cb=lambda p=pid: self._open_playlist(p, True),
+                )
+            )
 
     def _refresh_playlists(self):
         if not hasattr(self, "playlist_list"):
             return
         if not self.backend.auth:
             return
-
-        def show(items):
-            self._playlists = list(items)
-            self._clear(self.playlist_list)
-            if not items:
-                self._empty(self.playlist_list, "Nenhuma playlist na biblioteca")
-                return
-            for title, pid, count in items:
-                label = f"{title}  ·  {count}" if count else title
-                self.playlist_list.append(
-                    self._simple_row(
-                        label,
-                        lambda p=pid: self._open_playlist(p),
-                        shuffle_cb=lambda p=pid: self._open_playlist(p, True),
-                    )
-                )
-
         self._loading(self.playlist_list)
-        self.backend.library_playlists(show)
+        self._load_playlists(force=True)
 
     # ---------- estado ----------
 
@@ -1040,7 +1070,11 @@ class Popup(Gtk.Window):
         track = b.current
         if track:
             self.title_lbl.set_text(track.title)
-            self.artist_lbl.set_text(track.artist or track.album)
+            if self._error_msg and time.monotonic() - self._error_ts < 5:
+                self.artist_lbl.set_text(self._error_msg)
+            else:
+                self._error_msg = ""
+                self.artist_lbl.set_text(track.artist or track.album)
             if self._cover_for != track.video_id and track.thumbnail:
                 self._cover_for = track.video_id
                 self.backend.fetch_bytes(
@@ -1117,9 +1151,9 @@ class Popup(Gtk.Window):
             return
         self.backend.set_like(
             track.video_id, active,
-            done=lambda ok: self._like_failed(track.video_id, ok, active))
+            done=lambda ok: self._like_result(ok, active))
 
-    def _like_failed(self, video_id, ok, wanted):
+    def _like_result(self, ok, wanted):
         if ok:
             return
         self._show_error("Não consegui curtir (login?)")
@@ -1155,12 +1189,20 @@ class Popup(Gtk.Window):
 
     def _on_seek(self, scale, scroll, value):
         if self.backend.duration > 0:
+            self._seeking = True
             self.backend.seek(value)
             self.time_lbl.set_text(_fmt(value))
+            GLib.timeout_add(500, self._clear_seeking)
+        return False
+
+    def _clear_seeking(self):
+        self._seeking = False
         return False
 
     def _show_error(self, msg):
-        self.artist_lbl.set_text(msg[:100])
+        self._error_msg = msg[:100]
+        self._error_ts = time.monotonic()
+        self.artist_lbl.set_text(self._error_msg)
 
     # ---------- util ----------
 

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import os
-import subprocess
 import sys
 
 import gi
@@ -24,14 +23,6 @@ def apply_gtk_theme():
     forced = os.environ.get("YTMTRAY_GTK_THEME")
     if forced:
         os.environ["GTK_THEME"] = forced
-        return
-    try:
-        subprocess.run(
-            ["gsettings", "get", "org.gnome.desktop.interface", "gtk-theme"],
-            capture_output=True, text=True, timeout=3,
-        )
-    except Exception:
-        pass
 
 
 class Application(Adw.Application):

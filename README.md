@@ -147,6 +147,15 @@ use um: `gnome-extensions disable medialine@funinkina.co.in`.
 - Atalho que alterna o popup: **Super+Shift+Y** (custom keybinding
   `ytmtray toggle`). Mude em Configurações → Teclado → Atalhos personalizados.
 
+## Testes
+
+```bash
+.venv/bin/python -m unittest discover -s tests
+```
+
+Cobrem fila (`move`, `remove`, `play_next`, `_next_index`, repeat), cache de
+stream com validade, `_from_curl` e `_split_args`.
+
 ## Estrutura
 
 ```
