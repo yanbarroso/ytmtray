@@ -13,9 +13,10 @@ com login verificado. Conteúdo de cada aba é construído só na primeira
 abertura; altura limitada a 70% da tela com rolagem interna.
 
 Atalhos: **Ctrl+F** expande e foca a busca; **Esc** recolhe e, se já recolhido,
-fecha. `expanded`/`last_tab` ficam em `~/.config/ytmtray/state.json`. Ao tocar uma música da busca, o app monta a fila com as sugestões
+fecha. `expanded`, `last_tab`, `repeat` e `shuffle` ficam em `~/.config/ytmtray/state.json`. Ao tocar uma música da busca, o app monta a fila com as sugestões
 do YouTube Music (a mesma rádio do site). MPRIS integrado (teclas de mídia e
-widget "Tocando agora" do GNOME). O login é validado no início da sessão: se
+widget "Tocando agora" do GNOME), com `PropertiesChanged` para atualização
+instantânea do painel. O login é validado no início da sessão: se
 os cookies estiverem velhos, aparece aviso na aba Playlists e uma notificação.
 
 ## Estado / medições
@@ -85,19 +86,32 @@ Atualizar depois: `.venv/bin/pip install -U yt-dlp`.
 
 ## 5. Login (playlists / biblioteca)
 
+Entre no <https://music.youtube.com> no seu navegador (Firefox, Brave, Chrome,
+Chromium, Edge, Vivaldi ou Opera) e rode:
+
 ```bash
 .venv/bin/python -m ytmtray.auth
 ```
 
+O script lê os cookies do navegador já logado, monta o
+`~/.config/ytmtray/browser.json` (permissão 600) e valida a sessão. Escolher um
+navegador específico: `--browser brave`; Firefox snap, Brave/Chrome com
+keyring e perfis alternativos são detectados pelo `yt-dlp`.
+
+Ainda existe o modo manual, para quando você não quer (ou não pode) ler os
+cookies do navegador:
+
+```bash
+.venv/bin/python -m ytmtray.auth --manual
+```
+
 Cole os *request headers* de uma requisição autenticada do `music.youtube.com`
 (DevTools → Network → qualquer `POST /youtubei/v1/...` → *Copy request headers*),
-finalize com Ctrl+D. O arquivo vai para `~/.config/ytmtray/browser.json`
-(fora do repo, permissão 600). Reinicie o app.
+finalize com Ctrl+D.
 
-O app valida o login no início: faz uma chamada autenticada de verdade
-(`get_library_playlists`). Cookies velhos fazem o YouTube devolver biblioteca
-vazia sem erro; nesse caso a aba Playlists mostra o motivo e aparece uma
-notificação na sessão.
+Depois de gerar o arquivo, reinicie o app. O app valida o login no início
+(menu da conta); cookies velhos mostram o motivo na aba Playlists e disparam
+uma notificação. Contas sem playlists na biblioteca continuam válidas.
 
 Sem login, busca e reprodução continuam funcionando.
 
@@ -154,7 +168,8 @@ use um: `gnome-extensions disable medialine@funinkina.co.in`.
 ```
 
 Cobrem fila (`move`, `remove`, `play_next`, `_next_index`, repeat), cache de
-stream com validade, `_from_curl` e `_split_args`.
+stream (validade e limite), retry de stream com erro, eventos de snapshot do
+MPRIS, `_from_curl` e `_split_args`.
 
 ## Estrutura
 

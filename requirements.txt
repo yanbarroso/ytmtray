@@ -7,5 +7,6 @@ trayer==0.1.1
 python-mpv==1.0.8
 mpris-server==0.9.6
 ytmusicapi==1.12.4
+secretstorage               # lê cookies de Brave/Chrome no Linux (yt-dlp)
 yt-dlp>=2025.05.22          # com plugin de PO token (ver README)
 bgutil-ytdlp-pot-provider

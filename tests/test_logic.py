@@ -2,16 +2,34 @@
 
 import os
 import sys
+import tempfile
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(__file__)))
 
 from gi.repository import GLib
 
-from ytmtray.auth import _from_curl
-from ytmtray.backend import Backend, Track, _track_from_api
+from ytmtray import backend as backend_mod
+from ytmtray.auth import _cookie_header, _from_curl
+from ytmtray.backend import Backend, Track, _playlist_info, _track_from_api
 from ytmtray.main import _split_args
+
+
+def _run_once(call):
+    """Roda `call(done)` até done ou 2 s; devolve o valor passado a done."""
+    loop = GLib.MainLoop()
+    result = []
+
+    def done(value):
+        result.append(value)
+        loop.quit()
+
+    call(done)
+    GLib.timeout_add_seconds(2, loop.quit)
+    loop.run()
+    return result[0] if result else None
 
 
 class QueueLogicTest(unittest.TestCase):
@@ -199,11 +217,193 @@ class AuthArgsTest(unittest.TestCase):
         self.assertIn("x-goog: a", out)
         self.assertIsNone(_from_curl("GET / HTTP/1.1\nHost: x"))
 
+    def test_cookie_header_so_youtube_e_exige_papisid(self):
+        class C:
+            def __init__(self, domain, name, value):
+                self.domain, self.name, self.value = domain, name, value
+
+        cookies = [
+            # google.com não é enviado a music.youtube.com e quebra a sessão
+            C(".google.com", "__Secure-3PAPISID", "ruim"),
+            C(".youtube.com", "__Secure-3PAPISID", "abc"),
+            C(".youtube.com", "SID", "def"),
+            C("music.youtube.com", "PREF", "ghi"),
+            C(".example.com", "OUTRO", "jkl"),
+        ]
+        self.assertEqual(
+            _cookie_header(cookies),
+            "__Secure-3PAPISID=abc; SID=def; PREF=ghi",
+        )
+        self.assertIsNone(_cookie_header([C(".google.com", "__Secure-3PAPISID", "x")]))
+
     def test_split_args(self):
         args, query, hidden = _split_args(["app", "--hidden", "--play", "x", "-v"])
         self.assertEqual(args, ["app", "-v"])
         self.assertEqual(query, "x")
         self.assertTrue(hidden)
+
+
+class PlaylistInfoTest(unittest.TestCase):
+    def test_converte_campos_e_maior_capa(self):
+        info = _playlist_info(
+            {
+                "playlistId": "PL1",
+                "title": "Minha lista",
+                "count": "12",
+                "thumbnails": [
+                    {"url": "small", "width": 60},
+                    {"url": "big", "width": 226},
+                ],
+                "updated": "2024-05-01",
+            }
+        )
+        self.assertEqual(info["id"], "PL1")
+        self.assertEqual(info["count"], 12)
+        self.assertEqual(info["cover"], "big")
+        self.assertEqual(info["updated"], "2024-05-01")
+        self.assertFalse(info["liked"])
+
+    def test_liked_por_id_e_por_titulo(self):
+        self.assertTrue(_playlist_info({"playlistId": "LM", "title": "x"})["liked"])
+        self.assertTrue(
+            _playlist_info({"playlistId": "P", "title": "Liked Music"})["liked"]
+        )
+        self.assertTrue(
+            _playlist_info({"playlistId": "P", "title": "Músicas curtidas"})["liked"]
+        )
+        self.assertFalse(
+            _playlist_info({"playlistId": "P", "title": "Curtidas antigas"})["liked"]
+        )
+        self.assertEqual(_playlist_info({"playlistId": "P"})["count"], 0)
+        self.assertEqual(_playlist_info({"playlistId": "P"})["cover"], "")
+        self.assertEqual(
+            _playlist_info({"playlistId": "P", "count": "1,080"})["count"], 1080
+        )
+
+
+class _FakeLibraryYT:
+    def get_library_playlists(self, limit=25):
+        return [
+            {
+                "playlistId": "P1",
+                "title": "Alpha",
+                "count": "3",
+                "thumbnails": [
+                    {"url": "u60", "width": 60},
+                    {"url": "u226", "width": 226},
+                ],
+            },
+            {"playlistId": "LM", "title": "Liked Music", "count": "10"},
+            {"playlistId": "P2", "title": "Músicas curtidas", "count": "x"},
+            {"playlistId": "", "title": "sem id"},
+        ]
+
+
+class PlaylistCacheTest(unittest.TestCase):
+    def setUp(self):
+        self.b = Backend()
+        self.b._ensure_yt = lambda: _FakeLibraryYT()
+        self.tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.tmp.cleanup)
+        self.cache = os.path.join(self.tmp.name, "playlists.json")
+        patches = [
+            mock.patch.object(backend_mod, "CACHE_DIR", self.tmp.name),
+            mock.patch.object(backend_mod, "PLAYLISTS_CACHE", self.cache),
+        ]
+        for patcher in patches:
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_refresh_grava_e_preserva_ordem(self):
+        out = _run_once(self.b.refresh_playlists)
+        self.assertEqual([p["id"] for p in out], ["P1", "LM", "P2"])
+        self.assertEqual(out[0]["cover"], "u226")
+        self.assertTrue(out[1]["liked"])
+        self.assertTrue(out[2]["liked"])
+        self.assertEqual(out[2]["count"], 0)
+        self.assertEqual(self.b.playlists_cached(), out)
+        self.assertEqual(os.listdir(self.tmp.name), ["playlists.json"])
+
+    def test_cache_ausente_retorna_lista_vazia(self):
+        self.assertEqual(self.b.playlists_cached(), [])
+
+    def test_cache_corrompido_retorna_lista_vazia(self):
+        with open(self.cache, "w", encoding="utf-8") as fh:
+            fh.write("{nao e json")
+        self.assertEqual(self.b.playlists_cached(), [])
+
+
+class _FakePlaylistPages:
+    def __init__(self):
+        self.pages = {
+            None: ([{"videoId": "a"}, {"videoId": "b"}], "t1", 5),
+            "t1": ([{"videoId": "c"}, {"videoId": "d"}], "t2", None),
+            "t2": ([{"videoId": "e"}], None, None),
+        }
+        self.calls = []
+
+    def __call__(self, _yt, _pid, token):
+        self.calls.append(token)
+        return self.pages[token]
+
+
+class PlaylistPageTest(unittest.TestCase):
+    def setUp(self):
+        self.b = Backend()
+        self.b._ensure_yt = lambda: object()
+        self.pages = _FakePlaylistPages()
+        self.b._fetch_playlist_page = self.pages
+
+    def page(self, offset, limit):
+        return _run_once(
+            lambda done: self.b.playlist_page("P", offset, limit, done)
+        )
+
+    def test_pagina_incremental_sem_rebaixar(self):
+        first = self.page(0, 2)
+        self.assertEqual([t.video_id for t in first["tracks"]], ["a", "b"])
+        self.assertEqual(first["total"], 5)
+        self.assertTrue(first["has_more"])
+
+        second = self.page(2, 2)
+        self.assertEqual([t.video_id for t in second["tracks"]], ["c", "d"])
+        self.assertTrue(second["has_more"])
+
+        third = self.page(4, 5)
+        self.assertEqual([t.video_id for t in third["tracks"]], ["e"])
+        self.assertFalse(third["has_more"])
+        self.assertEqual(self.pages.calls, [None, "t1", "t2"])
+
+    def test_offset_menor_que_o_lote_nao_perde_faixas(self):
+        first = self.page(0, 1)
+        self.assertEqual([t.video_id for t in first["tracks"]], ["a"])
+        self.assertTrue(first["has_more"])
+        second = self.page(1, 1)
+        self.assertEqual([t.video_id for t in second["tracks"]], ["b"])
+        third = self.page(2, 1)
+        self.assertEqual([t.video_id for t in third["tracks"]], ["c"])
+        # veio do mesmo lote inicial, sem outra requisição
+        self.assertEqual(self.pages.calls, [None, "t1"])
+
+    def test_offset_sem_estado_usa_fallback(self):
+        class _YT:
+            def __init__(self):
+                self.limits = []
+
+            def get_playlist(self, pid, limit=100):
+                self.limits.append((pid, limit))
+                return {
+                    "trackCount": 10,
+                    "tracks": [{"videoId": str(i)} for i in range(10)],
+                }
+
+        yt = _YT()
+        self.b._ensure_yt = lambda: yt
+        page = self.page(4, 3)
+        self.assertEqual([t.video_id for t in page["tracks"]], ["4", "5", "6"])
+        self.assertEqual(page["total"], 10)
+        self.assertTrue(page["has_more"])
+        self.assertEqual(yt.limits, [("P", 7)])
 
 
 if __name__ == "__main__":

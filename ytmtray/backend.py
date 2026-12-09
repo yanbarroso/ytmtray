@@ -6,6 +6,7 @@ para a thread principal por GObject signals (que o GTK já despacha no loop).
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import threading
@@ -19,6 +20,8 @@ CONFIG_DIR = os.path.expanduser(
     os.environ.get("YTMTRAY_CONFIG", "~/.config/ytmtray")
 )
 BROWSER_JSON = os.path.join(CONFIG_DIR, "browser.json")
+CACHE_DIR = os.path.expanduser(os.environ.get("YTMTRAY_CACHE", "~/.cache/ytmtray"))
+PLAYLISTS_CACHE = os.path.join(CACHE_DIR, "playlists.json")
 
 
 def _ytdlp_path() -> str:
@@ -41,6 +44,36 @@ class Track:
     @property
     def url(self) -> str:
         return f"https://music.youtube.com/watch?v={self.video_id}"
+
+
+_LIKED_TITLES = {"liked music", "músicas curtidas"}
+
+
+def _largest_thumb(thumbs) -> str:
+    if isinstance(thumbs, str):
+        return thumbs
+    if not isinstance(thumbs, list):
+        return ""
+    valid = [t for t in thumbs if isinstance(t, dict) and t.get("url")]
+    if not valid:
+        return ""
+    return max(valid, key=lambda t: int(t.get("width") or 0)).get("url", "")
+
+
+def _playlist_info(item: dict) -> dict:
+    """Converte um item de get_library_playlists no dict da aba Playlists."""
+    pid = item.get("playlistId") or item.get("id") or ""
+    title = item.get("title") or "?"
+    digits = "".join(ch for ch in str(item.get("count") or "") if ch.isdigit())
+    count = int(digits) if digits else 0
+    return {
+        "id": pid,
+        "title": title,
+        "count": count,
+        "cover": _largest_thumb(item.get("thumbnails")),
+        "updated": item.get("updated") or "",
+        "liked": pid in ("LM", "VLLM") or title.strip().casefold() in _LIKED_TITLES,
+    }
 
 
 def _track_from_api(item: dict) -> Track:
@@ -192,6 +225,10 @@ class Backend(GObject.Object):
         self.shuffle = False
         self._last_volume = 70
         self._liked: set[str] = set()
+        # pid -> {"offset", "token", "pending", "total", "started"}; pending é
+        # só o resto de uma página da API (<= ~100), nunca a playlist inteira.
+        self._playlist_state: dict[str, dict] = {}
+        self._playlist_lock = threading.Lock()
         # cache para a thread do MPRIS (evita tocar no mpv fora da thread principal)
         self.snapshot = {
             "title": "",
@@ -354,11 +391,14 @@ class Backend(GObject.Object):
             if not os.path.exists(BROWSER_JSON):
                 return (False, "sem ~/.config/ytmtray/browser.json")
             try:
+                import json
+
                 yt = self._ensure_yt()
-                # ytmusicapi aceita cookies velhos e devolve biblioteca vazia
-                if yt.get_library_playlists(limit=1):
+                # menu de conta cru: vale também para conta sem playlists
+                resp = yt._send_request("account/account_menu", {})
+                if '"accountName"' in json.dumps(resp):
                     return (True, "")
-                return (False, "cookies expirados ou conta sem playlists (refaça o login)")
+                return (False, "cookies expirados ou sem sessão (refaça o login)")
             except Exception as exc:
                 return (False, f"{type(exc).__name__}: {exc}"[:140])
 
@@ -419,6 +459,173 @@ class Backend(GObject.Object):
             return [_track_from_api(t) for t in pl.get("tracks", []) if t.get("videoId")]
 
         self._async(work, done=done)
+
+    # ---------- playlists (aba nova) ----------
+
+    def playlists_cached(self) -> list[dict]:
+        """Lista salva em ~/.cache/ytmtray/playlists.json, sem rede."""
+        try:
+            with open(PLAYLISTS_CACHE, encoding="utf-8") as fh:
+                data = json.load(fh)
+            return data if isinstance(data, list) else []
+        except (OSError, ValueError):
+            return []
+
+    def refresh_playlists(self, done):
+        """Busca as playlists da biblioteca, grava o cache e chama done(lista)."""
+
+        def work():
+            items = self._ensure_yt().get_library_playlists(limit=50)
+            out = [_playlist_info(p) for p in items if p.get("playlistId")]
+            try:
+                os.makedirs(CACHE_DIR, exist_ok=True)
+                tmp = PLAYLISTS_CACHE + ".tmp"
+                with open(tmp, "w", encoding="utf-8") as fh:
+                    json.dump(out, fh, ensure_ascii=False)
+                    fh.flush()
+                    os.fsync(fh.fileno())
+                os.replace(tmp, PLAYLISTS_CACHE)
+            except Exception as exc:
+                # cache antigo fica intacto; a UI ainda recebe a lista fresca
+                GLib.idle_add(
+                    self.emit,
+                    "error",
+                    f"cache playlists: {type(exc).__name__}: {exc}"[:140],
+                )
+            return out
+
+        self._async(work, done=done)
+
+    def playlist_page(self, playlist_id, offset, limit, done):
+        """Página incremental de uma playlist, sem baixar a playlist inteira."""
+        pid = playlist_id
+        offset = max(0, int(offset))
+        limit = max(1, int(limit))
+
+        def work():
+            return self._playlist_page_sync(pid, offset, limit)
+
+        self._async(work, done=done)
+
+    def _playlist_page_sync(self, pid: str, offset: int, limit: int) -> dict:
+        with self._playlist_lock:
+            st = self._playlist_state.get(pid)
+            if st is None or st["offset"] != offset:
+                st = {
+                    "offset": 0,
+                    "token": None,
+                    "pending": [],
+                    "total": 0,
+                    "started": False,
+                }
+                self._playlist_state[pid] = st
+            # sem token guardado não tem como pular até offset sem baixar antes
+            if offset and not st["started"]:
+                return self._playlist_page_fallback(pid, offset, limit)
+
+            yt = self._ensure_yt()
+            page: list[dict] = []
+            while len(page) < limit:
+                if st["pending"]:
+                    take = min(limit - len(page), len(st["pending"]))
+                    page.extend(st["pending"][:take])
+                    del st["pending"][:take]
+                    continue
+                if st["started"] and not st["token"]:
+                    break
+                token = st["token"] if st["started"] else None
+                tracks, next_token, total = self._fetch_playlist_page(yt, pid, token)
+                st["started"] = True
+                if total:
+                    st["total"] = total
+                st["token"] = next_token
+                tracks = [t for t in tracks if t.get("videoId")]
+                if not tracks:
+                    if not next_token:
+                        break
+                    continue
+                st["pending"].extend(tracks)
+            st["offset"] += len(page)
+            total = st["total"] or st["offset"]
+            has_more = bool(st["pending"] or st["token"])
+            return {
+                "tracks": [_track_from_api(t) for t in page],
+                "total": total,
+                "has_more": has_more,
+            }
+
+    def _playlist_page_fallback(self, pid: str, offset: int, limit: int) -> dict:
+        # shortcut: sem estado de continuação (ex.: UI recarregou), refaz até
+        # offset+limit; para de valer quando a versão do ytmusicapi mudar.
+        pl = self._ensure_yt().get_playlist(pid, limit=offset + limit)
+        tracks = [t for t in pl.get("tracks", []) if t.get("videoId")]
+        total = int(pl.get("trackCount") or len(tracks))
+        page = tracks[offset : offset + limit]
+        return {
+            "tracks": [_track_from_api(t) for t in page],
+            "total": total,
+            "has_more": offset + len(page) < total,
+        }
+
+    def _fetch_playlist_page(self, yt, pid: str, token: str | None):
+        """Uma requisição: página inicial ou continuação. Nunca a lista toda."""
+        from ytmusicapi.continuations import get_continuation_token
+        from ytmusicapi.navigation import (
+            CONTENT,
+            EDITABLE_PLAYLIST_DETAIL_HEADER,
+            HEADER,
+            RESPONSIVE_HEADER,
+            SECTION,
+            SECTION_LIST_ITEM,
+            TAB_CONTENT,
+            TWO_COLUMN_RENDERER,
+            nav,
+        )
+        from ytmusicapi.parsers.playlists import (
+            CONTINUATION_ITEMS,
+            parse_playlist_header_meta,
+            parse_playlist_items,
+        )
+
+        if token:
+            response = yt._send_request("browse", {"continuation": token})
+            items = nav(response, CONTINUATION_ITEMS, True) or []
+            if not items:
+                return [], None, None
+            return parse_playlist_items(items), get_continuation_token(items), None
+
+        browse_id = pid if pid.startswith("VL") else "VL" + pid
+        response = yt._send_request("browse", {"browseId": browse_id}, "")
+        header_data = (
+            nav(response, [*TWO_COLUMN_RENDERER, *TAB_CONTENT, *SECTION_LIST_ITEM], True)
+            or {}
+        )
+        owned = EDITABLE_PLAYLIST_DETAIL_HEADER[0] in header_data
+        if owned:
+            header = nav(
+                header_data,
+                [*EDITABLE_PLAYLIST_DETAIL_HEADER, *HEADER, *RESPONSIVE_HEADER],
+                True,
+            ) or {}
+        else:
+            header = nav(header_data, RESPONSIVE_HEADER, True) or {}
+        meta = parse_playlist_header_meta(header) if header else {}
+        section_list = nav(
+            response, [*TWO_COLUMN_RENDERER, "secondaryContents", *SECTION], True
+        )
+        if section_list is None:
+            section_list = nav(
+                response,
+                [*TWO_COLUMN_RENDERER, *TAB_CONTENT, *SECTION_LIST_ITEM, *SECTION],
+                True,
+            ) or {}
+        content_data = nav(section_list, [*CONTENT, "musicPlaylistShelfRenderer"], True) or {}
+        contents = content_data.get("contents") or []
+        tracks = parse_playlist_items(
+            contents, is_collaborative="collaborators" in meta
+        )
+        next_token = get_continuation_token(contents) if contents else None
+        return tracks, next_token, int(meta.get("trackCount") or 0)
 
     def fetch_bytes(self, url: str, done):
         def work():
