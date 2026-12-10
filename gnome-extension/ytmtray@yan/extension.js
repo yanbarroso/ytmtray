@@ -36,6 +36,7 @@ class YtmIndicator extends PanelMenu.Button {
         this._winCreatedId = 0;
         this._mapId = 0;
         this._placeTimer = 0;
+        this._settleTimer = 0;
         this._scrollAccum = 0;
 
         const box = new St.BoxLayout({
@@ -69,22 +70,35 @@ class YtmIndicator extends PanelMenu.Button {
             () => this._update(),
             () => this._update());
 
-        // janela nova (app abrindo): esconde, posiciona e só então mostra
+        // janela nova (app abrindo): esconde, posiciona após o 1º frame e mostra
         this._winCreatedId = global.display.connect('window-created', (_d, win) => {
-            if (!this._isOurs(win))
+            if (this._isOurs(win)) {
+                this._prepareAndPlace(win);
                 return;
-            const actor = win.get_compositor_private();
-            if (actor)
-                actor.opacity = 0;
-            this._placeWindow(win);
+            }
+            // no Wayland o app_id pode chegar logo depois do window-created
+            let wmId = 0, appId = 0, unmapId = 0;
+            const cleanup = () => {
+                if (wmId) { win.disconnect(wmId); wmId = 0; }
+                if (appId) { win.disconnect(appId); appId = 0; }
+                if (unmapId) { win.disconnect(unmapId); unmapId = 0; }
+            };
+            const check = () => {
+                if (this._isOurs(win)) {
+                    cleanup();
+                    this._prepareAndPlace(win);
+                }
+            };
+            wmId = win.connect('notify::wm-class', check);
+            appId = win.connect('notify::gtk-application-id', check);
+            unmapId = win.connect('unmanaged', cleanup);
         });
 
         // remapeamentos (fechar com Esc e abrir de novo) passam por aqui
         this._mapId = global.window_manager.connect('map', (_wm, actor) => {
             if (!this._isOurs(actor.meta_window))
                 return;
-            actor.opacity = 0;
-            this._placeWindow(actor.meta_window);
+            this._prepareAndPlace(actor.meta_window);
         });
 
         // atualização instantânea: MPRIS emite PropertiesChanged
@@ -109,7 +123,11 @@ class YtmIndicator extends PanelMenu.Button {
 
     _buildMenu() {
         const open = new PopupMenu.PopupMenuItem('Abrir player');
-        open.connect('activate', () => this._activateApp());
+        open.connect('activate', () => {
+            this._hidePopupUntilPlaced();
+            this._activateApp();
+            this._placePopup();
+        });
         this.menu.addMenuItem(open);
 
         this._toggleItem = new PopupMenu.PopupMenuItem('Tocar / pausar');
@@ -286,16 +304,43 @@ class YtmIndicator extends PanelMenu.Button {
             actor.opacity = 0;
     }
 
+    _prepareAndPlace(win) {
+        const actor = win?.get_compositor_private();
+        if (actor)
+            actor.opacity = 0;
+        if (!this._placeWindow(win))
+            this._placePopup();
+        else
+            this._scheduleSettle();
+    }
+
+    _scheduleSettle() {
+        if (this._settleTimer)
+            GLib.source_remove(this._settleTimer);
+        this._settleTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 80, () => {
+            this._settleTimer = 0;
+            const win = this._findPopupWindow();
+            if (win)
+                this._placeWindow(win);
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
     _placeWindow(win) {
         const actor = win?.get_compositor_private();
         if (!actor)
             return false;
+        const rect = win.get_frame_rect();
+        // antes do 1º buffer Wayland (0×0), move_frame é sobrescrito pelo Mutter
+        if (rect.width <= 0 || rect.height <= 0)
+            return false;
         const [ix, iy] = this.get_transformed_position();
         const mon = Main.layoutManager.primaryMonitor;
+        const width = rect.width || POPUP_W;
         // alinha a borda esquerda do popup com o ícone; se passar, encosta na tela
         const x = Math.min(
             Math.max(mon.x + 4, Math.round(ix - 8)),
-            mon.x + mon.width - POPUP_W - 4);
+            mon.x + mon.width - width - 4);
         const y = Math.max(mon.y, Math.round(iy + this.height + POPUP_GAP));
         win.move_frame(true, x, y);
         actor.opacity = 255;
@@ -304,17 +349,24 @@ class YtmIndicator extends PanelMenu.Button {
 
     _placePopup(tries = 100) {
         const win = this._findPopupWindow();
-        if (win && this._placeWindow(win))
+        if (win && this._placeWindow(win)) {
+            this._scheduleSettle();
             return;
+        }
         if (tries > 0) {
             if (this._placeTimer)
                 GLib.source_remove(this._placeTimer);
-            this._placeTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 50, () => {
+            this._placeTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 25, () => {
                 this._placeTimer = 0;
                 this._placePopup(tries - 1);
                 return GLib.SOURCE_REMOVE;
             });
+            return;
         }
+        // fallback: nunca deixar a janela invisível caso o posicionamento falhe
+        const actor = win?.get_compositor_private();
+        if (actor)
+            actor.opacity = 255;
     }
 
     _quitApp() {
@@ -381,8 +433,6 @@ class YtmIndicator extends PanelMenu.Button {
         if (this._watcherId) {
             Gio.bus_unwatch_name(this._watcherId);
             this._watcherId = 0;
-        this._propsSubId = 0;
-        this._props = {};
         }
         if (this._winCreatedId) {
             global.display.disconnect(this._winCreatedId);
@@ -395,6 +445,10 @@ class YtmIndicator extends PanelMenu.Button {
         if (this._placeTimer) {
             GLib.source_remove(this._placeTimer);
             this._placeTimer = 0;
+        }
+        if (this._settleTimer) {
+            GLib.source_remove(this._settleTimer);
+            this._settleTimer = 0;
         }
         this._polling = false;
         super.destroy();

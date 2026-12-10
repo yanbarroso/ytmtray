@@ -95,6 +95,9 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
         self._refresh_queue()
         # valida o login antes de pedir playlists (falha cedo e explica)
         backend.check_auth(self._show_auth)
+        # aplica estado/tamanho final ANTES do primeiro present() para não
+        # redimensionar depois do map (o que fazia o Mutter recentralizar)
+        self._restore_state()
 
         GLib.timeout_add(500, self._tick)
 
@@ -207,8 +210,12 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
         self.expand_btn.set_icon_name("pan-up-symbolic" if on else "pan-down-symbolic")
         self.expand_btn.set_tooltip_text("Recolher" if on else "Expandir")
         self._save_state()
-        GLib.idle_add(self._resize)
-        GLib.timeout_add(240, self._resize)
+        if on or not animate:
+            # expandindo (ou restaurando sem animação): define o tamanho na hora
+            self._resize()
+        else:
+            # recolhendo com animação: espera o slide-up de 200 ms terminar
+            GLib.timeout_add(220, self._resize)
         if on and focus:
             GLib.timeout_add(220, self._focus_search)
 
@@ -255,7 +262,7 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
         if self._expanded:
             self.set_expanded(True, animate=False)
         else:
-            self.set_default_size(POPUP_W, self._collapsed_height())
+            self._resize()
 
     def _listbox(self):
         lb = Gtk.ListBox()
@@ -368,10 +375,10 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
         return False
 
     def show_popup(self):
+        self._restore_state()
         self.present()
         if self._layer:
             self._layer.set_keyboard_mode(self, self._layer.KeyboardMode.ON_DEMAND)
-        self._restore_state()
         if self._expanded and self._last_tab == "search":
             self._focus_search()
 

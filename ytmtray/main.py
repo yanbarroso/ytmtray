@@ -95,6 +95,8 @@ def _split_args(argv: list[str]) -> tuple[list[str], str | None, bool]:
 
 def main(argv=None):
     apply_gtk_theme()
+    GLib.set_prgname("dev.yan.ytmtray")
+    GLib.set_application_name("YouTube Music")
     args, query, hidden = _split_args(list(argv if argv is not None else sys.argv))
     app = Application()
     app._autoplay_query = query
