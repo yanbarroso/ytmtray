@@ -1,0 +1,132 @@
+"""Constantes, CSS e utilidades compartilhadas pelo popup."""
+
+from __future__ import annotations
+
+import os
+
+from gi.repository import GdkPixbuf, Gtk
+
+from ..backend import CONFIG_DIR
+
+POPUP_W, POPUP_H = 360, 520
+STATE_FILE = os.path.join(CONFIG_DIR, "state.json")
+TABS = ("search", "queue", "library")
+
+CSS = """
+.popup-card {
+  background: @theme_bg_color;
+  border-radius: 16px;
+  border: 1px solid alpha(@borders, 0.55);
+  box-shadow: 0 8px 28px rgba(0,0,0,0.35);
+}
+.cover {
+  border-radius: 8px;
+  background: alpha(@theme_fg_color, 0.08);
+  box-shadow: 0 2px 6px rgba(0,0,0,0.35);
+}
+/* knob só aparece no hover/arraste */
+scale slider {
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+scale:hover slider,
+scale:active slider {
+  opacity: 1;
+}
+/* foco da busca: 1px de acento em vez do anel grosso */
+searchentry:focus-within {
+  outline: none;
+  box-shadow: none;
+}
+searchentry entry:focus,
+searchentry entry:focus-within {
+  outline: 0 solid transparent;
+  box-shadow: inset 0 0 0 1px alpha(@accent_bg_color, 0.75);
+}
+.now-title { font-weight: 700; }
+.song-title { font-weight: 500; }
+.dim { opacity: 0.62; }
+.dim-label { opacity: 0.62; }
+.chip {
+  padding: 2px 10px;
+  min-height: 22px;
+  background: alpha(@theme_fg_color, 0.08);
+  border-color: alpha(@borders, 0.6);
+}
+.chip:checked {
+  background: @accent_bg_color;
+  color: @accent_fg_color;
+  border-color: transparent;
+}
+.accent { color: @accent_color; }
+.playing-title { color: @accent_color; }
+.eq { color: @accent_color; animation: eqpulse 800ms ease-in-out infinite alternate; }
+@keyframes eqpulse { from { opacity: 0.35; } to { opacity: 1; } }
+.duration { opacity: 0.55; }
+.row-actions { opacity: 0; transition: opacity 120ms ease; }
+.track-row:hover .row-actions,
+.track-row:focus-within .row-actions,
+row:hover .row-actions,
+row:focus-within .row-actions { opacity: 1; }
+listview.track-list {
+  background: alpha(@theme_fg_color, 0.04);
+  border-radius: 12px;
+  border: 1px solid alpha(@borders, 0.4);
+}
+listview.track-list > row {
+  border-bottom: 1px solid alpha(@borders, 0.25);
+  padding: 0;
+}
+listview.track-list > row:last-child {
+  border-bottom: none;
+}
+listview.track-list > row:hover {
+  background: alpha(@theme_fg_color, 0.05);
+}
+.popup-tabs > button {
+  min-width: 0;
+  padding-left: 10px;
+  padding-right: 10px;
+}
+.popup-tabs .tab-active {
+  background-color: @accent_bg_color;
+  background-image: none;
+  color: @accent_fg_color;
+  border-color: transparent;
+  box-shadow: none;
+}
+.toggle-accent:checked { color: @accent_color; }
+.like-btn { opacity: 0.55; }
+.like-btn:checked { opacity: 1; color: @accent_color; }
+.fade-bottom {
+  background: linear-gradient(to bottom, transparent, @theme_bg_color);
+}
+.dragging { opacity: 0.5; }
+"""
+
+
+
+def _fmt(seconds: float) -> str:
+    seconds = max(0, int(seconds))
+    return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+def _click(widget, cb):
+    """Gtk.ListBoxRow só emite 'activate' em Enter/duplo clique."""
+    gesture = Gtk.GestureClick()
+    gesture.set_button(1)
+    gesture.connect("released", lambda *_: cb())
+    widget.add_controller(gesture)
+
+
+def _square_cover(data: bytes, size: int = 64):
+    """Corta no centro e escala para size×size: capa sempre igual no popup."""
+    loader = GdkPixbuf.PixbufLoader()
+    loader.write(data)
+    loader.close()
+    src = loader.get_pixbuf()
+    w, h = src.get_width(), src.get_height()
+    side = min(w, h)
+    src = src.new_subpixbuf((w - side) // 2, (h - side) // 2, side, side)
+    return src.scale_simple(size, size, GdkPixbuf.InterpType.BILINEAR)
+

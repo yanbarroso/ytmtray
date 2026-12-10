@@ -176,7 +176,13 @@ MPRIS, `_from_curl` e `_split_args`.
 ```
 ytmtray/
   backend.py   ytmusicapi (busca/playlists/fila) + mpv
-  ui.py        popup GTK4/libadwaita, CSS, tema
+  ui/          popup GTK4/libadwaita
+    popup.py     janela, CSS, Revealer, atalhos, state.json
+    player.py    capa, progresso, controles, volume
+    search.py    busca, chips, detalhe, menu ⋯
+    queue.py     fila, hover, drag and drop
+    playlists.py login e lista da biblioteca
+    common.py    constantes, CSS e utilidades
   tray.py      ícone StatusNotifierItem (trayer)
   mpris.py     MPRIS (teclas de mídia, widget do GNOME)
   auth.py      gera browser.json

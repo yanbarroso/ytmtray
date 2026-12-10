@@ -1,0 +1,313 @@
+"""Busca, chips, detalhe de artista/álbum/playlist e menu ⋯."""
+
+from __future__ import annotations
+
+from gi.repository import GLib, Gtk
+
+from .widgets import CollectionRow, DetailHeader, TrackRow, wrap_row
+
+
+class SearchMixin:
+    def _build_search(self):
+        self.search_stack = Gtk.Stack()
+        self.search_stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
+
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.search_entry = Gtk.SearchEntry()
+        self.search_entry.set_hexpand(True)
+        self.search_entry.set_placeholder_text("Música, artista, álbum ou playlist…")
+        self.search_entry.connect("search-changed", self._on_search_changed)
+        box.append(self.search_entry)
+
+        strip = Gtk.Box(spacing=4)
+        self.chips = {}
+        for key, label in (
+            ("songs", "Músicas"), ("artists", "Artistas"),
+            ("albums", "Álbuns"), ("playlists", "Playlists"),
+        ):
+            chip = Gtk.ToggleButton(label=label)
+            chip.add_css_class("chip")
+            chip.connect("toggled", lambda b, k=key: self._on_chip(k))
+            strip.append(chip)
+            self.chips[key] = chip
+        self.chips["songs"].set_active(True)
+        box.append(strip)
+
+        self.search_list = self._listbox()
+        self.search_scroll = self._scrolled(self.search_list)
+        adj = self.search_scroll.get_vadjustment()
+        adj.connect("value-changed", self._on_search_scroll)
+        box.append(self.search_scroll)
+        self.search_stack.add_named(box, "results")
+
+        detail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        self.detail_header = DetailHeader(
+            on_back=lambda: self.search_stack.set_visible_child_name("results"),
+            on_play=lambda: self._play_detail(False),
+            on_shuffle=lambda: self._play_detail(True),
+        )
+        detail.append(self.detail_header)
+        self.detail_list = self._listbox()
+        detail.append(self._scrolled(self.detail_list))
+        self.search_stack.add_named(detail, "detail")
+        self._detail_tracks = []
+
+        return self.search_stack
+    def _on_chip(self, key):
+        chip = self.chips[key]
+        if not chip.get_active():
+            if not any(c.get_active() for c in self.chips.values()):
+                chip.set_active(True)
+            return
+        for k, other in self.chips.items():
+            if k != key and other.get_active():
+                other.set_active(False)
+        self._filter = key
+        if self._query:
+            self._run_search(self._query)
+
+    def _on_search_changed(self, entry):
+        """Debounce de 400 ms: busca sem precisar de Enter."""
+        if self._search_timer:
+            GLib.source_remove(self._search_timer)
+            self._search_timer = 0
+        query = entry.get_text().strip()
+        self._query = query
+        if not query:
+            self._results = None
+            self._clear(self.search_list)
+            return
+        self._search_timer = GLib.timeout_add(400, lambda: self._run_search(query))
+
+    def _run_search(self, query):
+        self._search_timer = 0
+        self._shown = 18
+        self._loading(self.search_list)
+        self.backend.search_filter(query, self._filter, self._set_results)
+        return GLib.SOURCE_REMOVE
+
+    def _set_results(self, result):
+        self._results = result
+        self._render_results()
+
+    def _on_search_scroll(self, adj):
+        if not self._results:
+            return
+        if adj.get_value() >= adj.get_upper() - adj.get_page_size() - 80:
+            if self._shown < len(self._results):
+                self._shown += 18
+                self._render_results()
+
+    def _render_results(self):
+        self._clear(self.search_list)
+        res = self._results or []
+        if not res:
+            text = (
+                f'Nada encontrado para "{self._query}"'
+                if self._query else "Digite para buscar"
+            )
+            self._empty(self.search_list, text)
+            return
+        kind = self._filter
+        current = self.backend.current
+        if kind == "songs":
+            self.backend.prefetch(res[:2])
+            for track in res[: self._shown]:
+                playing = bool(current and track.video_id == current.video_id)
+                self.search_list.append(wrap_row(self._song_widget(track, playing)))
+        elif kind == "artists":
+            for title, cid in res[: self._shown]:
+                self.search_list.append(wrap_row(CollectionRow(
+                    title,
+                    icon_name="avatar-default-symbolic",
+                    on_click=lambda t=title, c=cid: self._open_detail("artist", c, t),
+                )))
+        elif kind == "albums":
+            for title, bid, who in res[: self._shown]:
+                self.search_list.append(wrap_row(CollectionRow(
+                    title,
+                    subtitle=who,
+                    icon_name="media-optical-cd-audio-symbolic",
+                    on_click=lambda t=title, b=bid: self._open_detail("album", b, t),
+                )))
+        else:
+            for title, pid, who in res[: self._shown]:
+                self.search_list.append(wrap_row(CollectionRow(
+                    title,
+                    subtitle=who,
+                    icon_name="playlist-symbolic",
+                    on_click=lambda t=title, p=pid: self._open_detail("playlist", p, t),
+                )))
+
+    def _open_detail(self, kind, browse_id, title):
+        self._ensure_page("search")
+        self.stack.set_visible_child_name("search")
+        self.detail_header.set_title(title)
+        self.detail_header.set_subtitle("")
+        self._detail_kind = kind
+        self._detail_id = browse_id
+        self._detail_tracks = []
+        self.search_stack.set_visible_child_name("detail")
+        self._loading(self.detail_list)
+        if kind == "artist":
+            self.backend.artist_tracks(browse_id, self._show_detail)
+        elif kind == "album":
+            self.backend.album_tracks(browse_id, self._show_detail)
+        else:
+            self.backend.playlist_tracks(browse_id, self._show_detail)
+
+    def _show_detail(self, tracks):
+        self._detail_tracks = tracks
+        self._clear(self.detail_list)
+        if not tracks:
+            self.detail_header.set_subtitle("")
+            self._empty(self.detail_list, "Nada encontrado")
+            return
+        self.detail_header.set_subtitle(f"{len(tracks)} músicas")
+        current = self.backend.current
+        for i, track in enumerate(tracks):
+            playing = bool(current and track.video_id == current.video_id)
+            self.detail_list.append(wrap_row(
+                self._song_widget(
+                    track,
+                    playing,
+                    on_play=lambda i=i: self.backend.set_queue(self._detail_tracks, i),
+                )
+            ))
+
+    def _play_detail(self, shuffle):
+        if self._detail_tracks:
+            self.backend.play_tracks(self._detail_tracks, shuffle)
+            self.stack.set_visible_child_name("queue")
+
+    # ---------- menu do item ----------
+
+    def _menu_button(self, label, cb):
+        btn = Gtk.Button(label=label)
+        btn.add_css_class("flat")
+        child = btn.get_child()
+        if isinstance(child, Gtk.Label):
+            child.set_xalign(0)
+        btn.connect("clicked", lambda *_: cb())
+        return btn
+
+    def _track_menu(self, track):
+        """Menu ⋯ construído só no primeiro clique: 100 linhas = 100 popovers vazios."""
+        pop = Gtk.Popover()
+
+        def build(_pop):
+            if _pop.get_child() is None:
+                _pop.set_child(self._track_menu_body(track, _pop))
+
+        pop.connect("show", build)
+        btn = Gtk.MenuButton()
+        btn.set_icon_name("view-more-symbolic")
+        btn.add_css_class("flat")
+        btn.set_tooltip_text("Mais opções")
+        btn.set_popover(pop)
+        return btn
+
+    def _track_menu_body(self, track, pop):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+        box.set_margin_top(4)
+        box.set_margin_bottom(4)
+
+        box.append(self._menu_button(
+            "Tocar a seguir",
+            lambda: (self.backend.insert_next(track), pop.popdown())))
+        box.append(self._menu_button(
+            "Adicionar à fila",
+            lambda: (self.backend.enqueue(track), pop.popdown())))
+
+        if self._playlists:
+            sub = Gtk.Popover()
+            sbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
+            sbox.set_margin_top(4)
+            sbox.set_margin_bottom(4)
+            for title, pid, _count in self._playlists:
+                sbox.append(self._menu_button(
+                    title,
+                    lambda p=pid: (
+                        self.backend.add_to_playlist(
+                            p, track.video_id,
+                            lambda ok: self._show_error(
+                                "Adicionado à playlist" if ok else "Falhou (login?)")),
+                        sub.popdown(), pop.popdown())))
+            sub.set_child(sbox)
+            more = Gtk.MenuButton(label="Adicionar à playlist")
+            more.add_css_class("flat")
+            child = more.get_child()
+            if isinstance(child, Gtk.Label):
+                child.set_xalign(0)
+            more.set_popover(sub)
+            box.append(more)
+        else:
+            if self.backend.auth and not self._playlists_loading:
+                self._load_playlists()
+            text = (
+                "Adicionar à playlist (carregando…)"
+                if self.backend.auth
+                else "Adicionar à playlist (sem login)"
+            )
+            box.append(self._menu_button(
+                text,
+                lambda: (
+                    self._show_error(
+                        "Playlists carregando…" if self.backend.auth
+                        else "Sem login: refaça o browser.json"
+                    ),
+                    pop.popdown(),
+                )))
+
+        if track.artist_id:
+            box.append(self._menu_button(
+                "Ir para o artista",
+                lambda: (self._open_detail("artist", track.artist_id, track.artist), pop.popdown())))
+        if track.album_id:
+            box.append(self._menu_button(
+                "Ir para o álbum",
+                lambda: (self._open_detail("album", track.album_id, track.album), pop.popdown())))
+
+        return box
+
+    def _song_widget(self, track, playing=False, on_play=None, actions=None):
+        """Constrói o componente único TrackRow com ações padrão e menu ⋯."""
+        if actions is None:
+            actions = [
+                (
+                    "list-add-symbolic",
+                    "Adicionar à fila",
+                    lambda t=track: self.backend.enqueue(t),
+                ),
+            ]
+        return TrackRow(
+            track,
+            playing=playing,
+            on_play=on_play or (lambda t=track: self.backend.play_radio(t)),
+            actions=actions,
+            menu_widget=self._track_menu(track),
+        )
+
+    def _queue_loading(self):
+        """Garante a aba Fila construída antes de mexer nos widgets dela."""
+        self._ensure_page("queue")
+        self._loading(self.queue_list)
+        if not self._expanded:
+            self.set_expanded(True, tab="queue")
+        else:
+            self.stack.set_visible_child_name("queue")
+
+    def _open_playlist(self, pid, shuffle=False):
+        self._queue_loading()
+        self.backend.playlist_tracks(
+            pid, lambda tracks: self._play_loaded(tracks, shuffle)
+        )
+
+    def _play_loaded(self, tracks, shuffle=False):
+        if not tracks:
+            self._show_error("Nada para tocar")
+            return
+        self.backend.play_tracks(tracks, shuffle)
+        self._open_tab("queue")
+
+    # ---------- fila ----------

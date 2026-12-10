@@ -478,5 +478,44 @@ class PlaylistPageTest(unittest.TestCase):
         self.assertEqual(yt.limits, [("P", 7)])
 
 
+class UiWidgetsTest(unittest.TestCase):
+    def test_capa_mantem_tamanho_fixo_entre_abas(self):
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("Adw", "1")
+        from gi.repository import GdkPixbuf, Gtk
+
+        if not Gtk.init_check():
+            self.skipTest("sem display gráfico")
+
+        from ytmtray.ui import Popup
+
+        pb = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 120, 80)
+        _, png = pb.save_to_bufferv("png", [], [])
+
+        b = Backend()
+        b.check_auth = lambda _cb: None
+        popup = Popup(None, b)
+        popup.cover.set_bytes(png)
+
+        self.assertEqual(popup.cover.measure(Gtk.Orientation.HORIZONTAL, -1).natural, 64)
+        self.assertEqual(popup.cover.measure(Gtk.Orientation.VERTICAL, -1).natural, 64)
+
+        popup.set_expanded(True, tab="search", animate=False)
+        for tab in ("search", "queue", "library", "search"):
+            popup._open_tab(tab)
+            self.assertEqual(
+                popup.cover.measure(Gtk.Orientation.HORIZONTAL, -1).natural, 40
+            )
+            self.assertEqual(
+                popup.cover.measure(Gtk.Orientation.VERTICAL, -1).natural, 40
+            )
+
+        popup.set_expanded(False, animate=False)
+        self.assertEqual(popup.cover.measure(Gtk.Orientation.HORIZONTAL, -1).natural, 64)
+        self.assertEqual(popup.cover.measure(Gtk.Orientation.VERTICAL, -1).natural, 64)
+
+
 if __name__ == "__main__":
     unittest.main()
