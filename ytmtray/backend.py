@@ -219,7 +219,8 @@ class Backend(GObject.Object):
         self._mixer.start()
         # video_id -> (url, user-agent, timestamp); URLs do YouTube expiram
         self._streams: dict[str, tuple[str, str, float]] = {}
-        self._inflight: set[str] = set()
+        self._inflight: dict[str, threading.Event] = {}
+        self._inflight_lock = threading.Lock()
         self._generation = 0
         self.repeat = "off"
         self.shuffle = False
@@ -663,7 +664,12 @@ class Backend(GObject.Object):
     # estado lido pela UI
     @property
     def playing(self) -> bool:
-        return bool(self._mpv and not self._mpv.pause and self.current_index >= 0)
+        return bool(
+            self._mpv
+            and not getattr(self._mpv, "idle_active", False)
+            and not self._mpv.pause
+            and self.current_index >= 0
+        )
 
     @property
     def paused(self) -> bool:
@@ -912,10 +918,33 @@ class Backend(GObject.Object):
     def is_liked(self, video_id: str) -> bool:
         return video_id in self._liked
 
+    _MPV_END_REASONS = {
+        0: "eof",
+        1: "restarted",
+        2: "stop",
+        3: "quit",
+        4: "error",
+        5: "redirect",
+    }
+
+    @classmethod
+    def _end_file_reason(cls, event) -> str | None:
+        """Extrai o motivo de end-file (MpvEvent ctypes do python-mpv ou dict)."""
+        if isinstance(event, dict):
+            reason = event.get("reason")
+            if isinstance(reason, bytes):
+                return reason.decode("utf-8", "ignore")
+            if isinstance(reason, int):
+                return cls._MPV_END_REASONS.get(reason)
+            return reason
+        data = getattr(event, "data", None)
+        reason = getattr(data, "reason", None)
+        if isinstance(reason, int):
+            return cls._MPV_END_REASONS.get(reason)
+        return None
+
     def _on_end_file(self, event):
-        if not isinstance(event, dict):
-            return
-        reason = event.get("reason")
+        reason = self._end_file_reason(event)
         if reason == "error":
             # URL do cache pode ter expirado/403: descarta e resolve de novo
             GLib.idle_add(self._retry_stream)
@@ -965,7 +994,7 @@ class Backend(GObject.Object):
         try:
             proc = subprocess.run(
                 [
-                    _ytdlp_path(), "-j", "--no-warnings",
+                    _ytdlp_path(), "-j", "--no-warnings", "--no-playlist",
                     "-f", "bestaudio/best", track.url,
                 ],
                 capture_output=True,
@@ -1000,24 +1029,46 @@ class Backend(GObject.Object):
             return None
         return item[0], item[1]
 
+    def _resolve_cached(self, track: Track) -> tuple[str, str] | None:
+        """Resolve com deduplicação: se já houver prefetch em curso, aguarda."""
+        cached = self._cached_stream(track.video_id)
+        if cached:
+            return cached
+        with self._inflight_lock:
+            cached = self._cached_stream(track.video_id)
+            if cached:
+                return cached
+            ev = self._inflight.get(track.video_id)
+            if ev is None:
+                ev = threading.Event()
+                self._inflight[track.video_id] = ev
+                owner = True
+            else:
+                owner = False
+        if not owner:
+            ev.wait(timeout=45)
+            return self._cached_stream(track.video_id)
+        try:
+            result = self._resolve(track)
+            if result:
+                self._store_stream(track.video_id, result)
+            return result
+        finally:
+            with self._inflight_lock:
+                self._inflight.pop(track.video_id, None)
+            ev.set()
+
     def prefetch(self, tracks):
         """Resolve URLs em background para tocar sem espera."""
         for track in tracks:
-            if (
-                not track
-                or self._cached_stream(track.video_id)
-                or track.video_id in self._inflight
-            ):
+            if not track or self._cached_stream(track.video_id):
                 continue
-            self._inflight.add(track.video_id)
-
-            def work(t=track):
-                result = self._resolve(t)
-                if result:
-                    self._store_stream(t.video_id, result)
-                self._inflight.discard(t.video_id)
-
-            threading.Thread(target=work, daemon=True).start()
+            with self._inflight_lock:
+                if track.video_id in self._inflight:
+                    continue
+            threading.Thread(
+                target=self._resolve_cached, args=(track,), daemon=True
+            ).start()
 
     def _play_index(self, index: int):
         if not (0 <= index < len(self.queue)):
@@ -1032,11 +1083,18 @@ class Backend(GObject.Object):
             self.prefetch(self.queue[index + 1 : index + 3])
             return
 
+        # interrompe a faixa anterior na hora em vez de deixá-la tocando
+        # enquanto o yt-dlp resolve a nova URL
+        if self._mpv:
+            try:
+                self._mpv.command("stop")
+            except Exception:
+                pass
+
         def work():
-            result = self._resolve(track)
+            result = self._resolve_cached(track)
             if not result:
                 return
-            self._store_stream(track.video_id, result)
 
             def apply():
                 if generation == self._generation:

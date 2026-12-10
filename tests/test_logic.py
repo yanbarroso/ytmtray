@@ -142,6 +142,77 @@ class QueueLogicTest(unittest.TestCase):
         loop.run()
         self.assertEqual(results, [False])
 
+    def test_end_file_com_objeto_mpv_avanca_e_ignora_stop(self):
+        class _Data:
+            def __init__(self, reason):
+                self.reason = reason
+
+        class _Event:
+            def __init__(self, reason):
+                self.data = _Data(reason)
+
+        loop = GLib.MainLoop()
+        self.b._play_index = lambda i: (self.played.append(i), loop.quit())
+        # stop (2) não deve avançar
+        self.b._on_end_file(_Event(2))
+        GLib.idle_add(loop.quit)
+        loop.run()
+        self.assertEqual(self.b.index, 0)
+        self.assertEqual(self.played, [])
+
+        # eof (0) deve avançar para a faixa 1
+        loop = GLib.MainLoop()
+        self.b._play_index = lambda i: (self.played.append(i), loop.quit())
+        self.b._on_end_file(_Event(0))
+        GLib.timeout_add_seconds(2, loop.quit)
+        loop.run()
+        self.assertEqual(self.b.index, 1)
+        self.assertEqual(self.played, [1])
+
+    def test_play_index_para_faixa_anterior_e_deduplica_resolve(self):
+        import threading
+
+        b = Backend()
+        b.queue = [Track("v1", "t1"), Track("v2", "t2")]
+        b.index = 0
+        cmds = []
+
+        class _Mpv:
+            idle_active = False
+            pause = False
+
+            def command(self, *args):
+                cmds.append(args)
+
+        b._mpv = _Mpv()
+        started = threading.Event()
+        release = threading.Event()
+        calls = []
+
+        def fake_resolve(track):
+            calls.append(track.video_id)
+            started.set()
+            release.wait(timeout=2)
+            return (f"http://stream/{track.video_id}", "ua")
+
+        b._resolve = fake_resolve
+        b._start_stream = lambda stream, track: None
+
+        # prefetch começa a resolver v2
+        b.prefetch([b.queue[1]])
+        self.assertTrue(started.wait(timeout=1))
+        # usuário troca para v2 enquanto o prefetch ainda roda
+        b.index = 1
+        b._play_index(1)
+        # deve ter parado a faixa anterior imediatamente
+        self.assertEqual(cmds, [("stop",)])
+        release.set()
+        # aguarda o resolve concluir
+        deadline = time.time() + 2
+        while b._cached_stream("v2") is None and time.time() < deadline:
+            time.sleep(0.01)
+        # só 1 chamada ao _resolve (reaproveitou o prefetch)
+        self.assertEqual(calls, ["v2"])
 
 
 class _MpvStub:
@@ -149,6 +220,7 @@ class _MpvStub:
 
     def __init__(self):
         self.pause = True
+        self.idle_active = False
         self.time_pos = 0.0
         self.duration = 0.0
         self.volume = 70
