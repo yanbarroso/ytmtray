@@ -315,6 +315,52 @@ class AuthArgsTest(unittest.TestCase):
         self.assertTrue(hidden)
 
 
+class PlaylistSortTest(unittest.TestCase):
+    """Ordenação das faixas no detalhe da playlist."""
+
+    def setUp(self):
+        from ytmtray.ui.playlists import _pl_sorted
+
+        self.sort = _pl_sorted
+        self.tracks = [
+            Track("a1", "Zebra", "Ana", "B", 200),
+            Track("b2", "Árvore", "Zé", "A", 130),
+            Track("c3", "barco", "Bia", "C", 300),
+            Track("d4", "Céu", "Ana", "A", 90),
+        ]
+
+    def titles(self, order):
+        return [t.title for t in self.sort(self.tracks, order)]
+
+    def titles_desc(self, order):
+        return [t.title for t in self.sort(self.tracks, order, True)]
+
+    def test_default_mantem_ordem_da_api(self):
+        self.assertEqual(self.titles("default"), ["Zebra", "Árvore", "barco", "Céu"])
+
+    def test_titulo_ignora_caixa_e_acento(self):
+        self.assertEqual(self.titles("title"), ["Árvore", "barco", "Céu", "Zebra"])
+
+    def test_artista_e_album(self):
+        self.assertEqual(self.titles("artist"), ["Céu", "Zebra", "barco", "Árvore"])
+        self.assertEqual(self.titles("album"), ["Árvore", "Céu", "Zebra", "barco"])
+
+    def test_duracao_numerica(self):
+        self.assertEqual(self.titles("duration"), ["Céu", "Árvore", "Zebra", "barco"])
+
+    def test_decrescente_inverte(self):
+        self.assertEqual(self.titles_desc("title"), ["Zebra", "Céu", "barco", "Árvore"])
+        self.assertEqual(
+            self.titles_desc("duration"), ["barco", "Zebra", "Árvore", "Céu"])
+
+    def test_padrao_ignora_direcao(self):
+        self.assertEqual(self.titles_desc("default"), self.titles("default"))
+
+    def test_nao_altera_lista_original(self):
+        self.sort(self.tracks, "title")
+        self.assertEqual(self.tracks[0].title, "Zebra")
+
+
 class PlaylistInfoTest(unittest.TestCase):
     def test_converte_campos_e_maior_capa(self):
         info = _playlist_info(

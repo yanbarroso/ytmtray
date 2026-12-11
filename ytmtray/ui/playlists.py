@@ -35,6 +35,32 @@ def _pl_order(item):
     return 0 if item.get("liked") else 1
 
 
+# ordem de exibição das faixas dentro da playlist (valor, rótulo)
+_PL_SORTS = (
+    ("default", "Padrão"),
+    ("title", "Título"),
+    ("artist", "Artista"),
+    ("album", "Álbum"),
+    ("duration", "Duração"),
+)
+
+
+def _pl_sorted(tracks, order, desc=False):
+    """Cópia das faixas na ordem pedida; empate cai no título."""
+    tracks = list(tracks)
+    if order == "title":
+        tracks.sort(key=lambda t: _norm(t.title))
+    elif order == "artist":
+        tracks.sort(key=lambda t: (_norm(t.artist or ""), _norm(t.title)))
+    elif order == "album":
+        tracks.sort(key=lambda t: (_norm(t.album or ""), _norm(t.title)))
+    elif order == "duration":
+        tracks.sort(key=lambda t: (t.duration or 0, _norm(t.title)))
+    if desc and order != "default":
+        tracks.reverse()
+    return tracks
+
+
 class PlaylistsMixin:
     def _build_playlists(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -73,10 +99,28 @@ class PlaylistsMixin:
         # Tocar/Embaralhar usam só as faixas já carregadas (paginação de 100)
         self.pl_detail_header = DetailHeader(
             on_back=lambda: self.playlist_stack.set_visible_child_name("list"),
-            on_play=lambda: self._play_loaded(self._pl_tracks, False),
-            on_shuffle=lambda: self._play_loaded(self._pl_tracks, True),
+            on_play=lambda: self._play_loaded(self._pl_view, False),
+            on_shuffle=lambda: self._play_loaded(self._pl_view, True),
         )
         detail.append(self.pl_detail_header)
+        # sort da playlist: reordena a lista e o Tocar/Embaralhar segue essa ordem
+        self.pl_sort = Gtk.DropDown.new_from_strings([label for _, label in _PL_SORTS])
+        self.pl_sort.set_selected(0)
+        self.pl_sort.set_halign(Gtk.Align.END)
+        self.pl_sort.set_tooltip_text("Ordenar faixas")
+        self.pl_sort.connect("notify::selected", lambda *_: self._pl_sort_changed())
+
+        sort_row = Gtk.Box(spacing=6)
+        sort_row.set_halign(Gtk.Align.END)
+        self.pl_desc_btn = Gtk.ToggleButton()
+        self.pl_desc_btn.set_icon_name("view-sort-ascending-symbolic")
+        self.pl_desc_btn.add_css_class("flat")
+        self.pl_desc_btn.set_tooltip_text("Ordem crescente")
+        self.pl_desc_btn.set_sensitive(False)  # "Padrão" não tem sentido de ordem
+        self.pl_desc_btn.connect("toggled", lambda *_: self._pl_sort_changed())
+        sort_row.append(self.pl_sort)
+        sort_row.append(self.pl_desc_btn)
+        detail.append(sort_row)
         # ListView recicla as linhas: 1.000 faixas não viram 1.000 widgets
         self.pl_store = Gio.ListStore(item_type=_PlItem)
         self.pl_detail_list = Gtk.ListView(
@@ -89,6 +133,7 @@ class PlaylistsMixin:
         self.pl_detail_list.set_factory(factory)
         scroll = self._scrolled(self.pl_detail_list)
         scroll.get_vadjustment().connect("value-changed", self._on_pl_scroll)
+        self.pl_scroll = scroll
         detail.append(scroll)
         self.pl_more = Gtk.Spinner()
         self.pl_more.set_visible(False)
@@ -99,6 +144,9 @@ class PlaylistsMixin:
 
         self._pl_detail = None
         self._pl_tracks = []
+        self._pl_view = []
+        self._pl_sort = "default"
+        self._pl_desc = False
         self._pl_total = 0
         self._pl_has_more = False
         self._pl_page_loading = False
@@ -283,8 +331,8 @@ class PlaylistsMixin:
     def _pl_shuffle(self, item):
         pid = item.get("id", "")
         current = getattr(self, "_pl_detail", None)
-        if current and current.get("id") == pid and self._pl_tracks:
-            self._play_loaded(self._pl_tracks, True)
+        if current and current.get("id") == pid and self._pl_view:
+            self._play_loaded(self._pl_view, True)
             return
         # shortcut: embaralha só as primeiras 100; upgrade se o backend ganhar fila completa
         self.backend.playlist_page(
@@ -335,6 +383,7 @@ class PlaylistsMixin:
     def _open_playlist_detail(self, item):
         self._pl_detail = item
         self._pl_tracks = []
+        self._pl_view = []
         self._pl_total = 0
         self._pl_has_more = False
         self._pl_page_loading = False
@@ -354,8 +403,31 @@ class PlaylistsMixin:
         item.set_child(self._song_widget(
             data.track,
             playing,
-            on_play=lambda idx=data.index: self.backend.set_queue(self._pl_tracks, idx),
+            on_play=lambda idx=data.index: self.backend.set_queue(self._pl_view, idx),
         ))
+
+    def _pl_sort_changed(self):
+        self._pl_sort = _PL_SORTS[self.pl_sort.get_selected()][0]
+        self._pl_desc = self.pl_desc_btn.get_active()
+        self.pl_desc_btn.set_sensitive(self._pl_sort != "default")
+        self.pl_desc_btn.set_icon_name(
+            "view-sort-descending-symbolic" if self._pl_desc
+            else "view-sort-ascending-symbolic")
+        self.pl_desc_btn.set_tooltip_text(
+            "Ordem decrescente" if self._pl_desc else "Ordem crescente")
+        self._pl_rebuild()
+
+    def _pl_rebuild(self):
+        """Reconstrói a lista na ordem escolhida, mantendo a posição do scroll."""
+        tracks = _pl_sorted(self._pl_tracks, self._pl_sort, self._pl_desc)
+        self._pl_view = tracks
+        # a lista é reconstruída do zero: guarda e devolve o scroll
+        adj = self.pl_scroll.get_vadjustment()
+        pos = adj.get_value()
+        self.pl_store.remove_all()
+        for i, track in enumerate(tracks):
+            self.pl_store.append(_PlItem(track, i))
+        adj.set_value(pos)
 
     def _pl_fetch_page(self):
         item = getattr(self, "_pl_detail", None)
@@ -385,10 +457,8 @@ class PlaylistsMixin:
                 if not tracks:
                     self.pl_detail_header.set_subtitle("Nada encontrado")
                     return
-            base = len(self._pl_tracks)
             self._pl_tracks.extend(tracks)
-            for i, track in enumerate(tracks):
-                self.pl_store.append(_PlItem(track, base + i))
+            self._pl_rebuild()
             n = len(self._pl_tracks)
             self.pl_detail_header.set_subtitle(
                 f"{n} de {self._pl_total}" if self._pl_total else f"{n} músicas"
