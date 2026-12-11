@@ -126,6 +126,26 @@ Sem login, busca e reprodução continuam funcionando.
   Ele é carregado com prioridade maior que o CSS interno (transparência, cores,
   raio das bordas, etc.).
 
+### Blur my Shell
+
+Com a extensão [Blur my Shell](https://github.com/aunetx/blur-my-shell) e o
+componente **Applications** ligado, o popup fica translúcido e o blur fica atrás
+da janela (o blur é do compositor; o app só deixa transparecer).
+
+O app detecta o schema `org.gnome.shell.extensions.blur-my-shell.applications`:
+
+- `blur` desligado → popup opaco, como sem a extensão;
+- `blur` ligado → popup translúcido e `dev.yan.ytmtray` (+ `ytmtray`) entram na
+  `whitelist` automaticamente (se `enable-all` estiver desligado).
+
+Para ligar o blur de aplicações:
+
+```sh
+D=~/.local/share/gnome-shell/extensions/blur-my-shell@aunetx/schemas
+GSETTINGS_SCHEMA_DIR=$D gsettings set \
+  org.gnome.shell.extensions.blur-my-shell.applications blur true
+```
+
 ## 7. Painel do GNOME (extensão)
 
 O ícone na bandeja (SNI) virou um indicador no painel, estilo MediaLine:

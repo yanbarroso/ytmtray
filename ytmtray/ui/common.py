@@ -19,6 +19,9 @@ CSS = """
   border: 1px solid alpha(@borders, 0.55);
   box-shadow: 0 8px 28px rgba(0,0,0,0.35);
 }
+/* Blur my Shell ativo: janela transparente, card translúcido (blur do compositor) */
+.popup-window-transparent { background: transparent; }
+.popup-card-blur { background: alpha(@theme_bg_color, 0.62); }
 .cover {
   border-radius: 8px;
   background: alpha(@theme_fg_color, 0.08);

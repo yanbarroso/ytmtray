@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import os
 
-from gi.repository import Gdk, GLib, Gtk
+from gi.repository import Gdk, Gio, GLib, Gtk
 
 from ..backend import CONFIG_DIR, Backend
 from .common import CSS, POPUP_H, POPUP_W, STATE_FILE, TABS
@@ -13,6 +13,27 @@ from .player import PlayerMixin
 from .playlists import PlaylistsMixin
 from .queue import QueueMixin
 from .search import SearchMixin
+
+# schema/settings do Blur my Shell (componente "applications")
+BMS_SCHEMA = "org.gnome.shell.extensions.blur-my-shell.applications"
+BMS_SCHEMA_DIRS = (
+    os.path.expanduser(
+        "~/.local/share/gnome-shell/extensions/blur-my-shell@aunetx/schemas"
+    ),
+    "/usr/share/gnome-shell/extensions/blur-my-shell@aunetx/schemas",
+)
+
+
+def _blur_shell_settings():
+    """Settings de blur de aplicações do Blur my Shell, ou None se não instalado."""
+    source = Gio.SettingsSchemaSource.get_default()
+    for path in BMS_SCHEMA_DIRS:
+        if not os.path.isdir(path):
+            continue
+        source = Gio.SettingsSchemaSource.new_from_directory(path, source, False)
+        break
+    schema = source.lookup(BMS_SCHEMA, False) if source else None
+    return Gio.Settings.new_full(schema, None, None) if schema else None
 
 
 class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
@@ -96,6 +117,7 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
         body.append(self.revealer)
 
         self._load_css()
+        self._apply_blur_shell()
         self._setup_keys()
 
         backend.connect("queue-changed", lambda *_: self._refresh_queue())
@@ -170,8 +192,7 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
     def _set_max_height(self):
         """Reserva altura fixa para a área das abas, mantendo o topo imóvel."""
         expanded_h = self._expanded_height()
-        # mini player (40) + margens do card (24) + margens do body (20) + spacing (10) + folga
-        tabs_h = max(220, expanded_h - 100)
+        tabs_h = max(220, expanded_h - self._card_chrome() - 6)
         self.tabs_box.set_size_request(-1, tabs_h)
 
     def _ensure_page(self, key):
@@ -247,9 +268,11 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
     def _collapsed_height(self):
         if getattr(self, "_collapsed_h", None):
             return self._collapsed_h
-        measure = self.get_child().measure(Gtk.Orientation.VERTICAL, POPUP_W)
-        # measure() não inclui as margens do próprio card (24 px)
-        self._collapsed_h = max(180, measure.natural + 26)
+        card = self.get_child()
+        measure = card.measure(Gtk.Orientation.VERTICAL, POPUP_W)
+        # measure() não inclui as margens do próprio card
+        margens = card.get_margin_top() + card.get_margin_bottom()
+        self._collapsed_h = max(180, measure.natural + margens + 2)
         return self._collapsed_h
 
     def _resize(self):
@@ -331,6 +354,41 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
                 )
             except Exception:
                 pass
+
+    # ---------- blur do shell ----------
+
+    def _apply_blur_shell(self):
+        """Fica translúcido quando o Blur my Shell desenha blur atrás da janela.
+
+        O blur é do compositor: o card só precisa deixar transparecer. Sem a
+        extensão (ou com o blur de aplicações desligado) fica opaco como antes.
+        """
+        settings = _blur_shell_settings()
+        if settings is None or self.get_application() is None:
+            return
+        try:
+            if not settings.get_boolean("blur"):
+                return
+            if not settings.get_boolean("enable-all"):
+                # wm_class no Wayland; "ytmtray" cobre o caso de rodar sem app-id
+                nomes = list(settings.get_strv("whitelist"))
+                faltando = [n for n in ("dev.yan.ytmtray", "ytmtray") if n not in nomes]
+                if faltando:
+                    settings.set_strv("whitelist", nomes + faltando)
+        except Exception:
+            return
+        card = self.get_child()
+        # sem margem: o blur cobre o retângulo da janela e arredonda os cantos
+        for side in ("top", "bottom", "start", "end"):
+            getattr(card, f"set_margin_{side}")(0)
+        self.add_css_class("popup-window-transparent")
+        card.add_css_class("popup-card-blur")
+
+    def _card_chrome(self):
+        """Altura fora do conteúdo: margens do card + body + mini player + spacing."""
+        card = self.get_child()
+        margens = card.get_margin_top() + card.get_margin_bottom()
+        return margens + 20 + 40 + 10
 
     # ---------- janela ----------
 
