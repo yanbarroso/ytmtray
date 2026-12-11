@@ -56,7 +56,7 @@ def _pl_sorted(tracks, order, desc=False):
         tracks.sort(key=lambda t: (_norm(t.album or ""), _norm(t.title)))
     elif order == "duration":
         tracks.sort(key=lambda t: (t.duration or 0, _norm(t.title)))
-    if desc and order != "default":
+    if desc:
         tracks.reverse()
     return tracks
 
@@ -116,7 +116,6 @@ class PlaylistsMixin:
         self.pl_desc_btn.set_icon_name("view-sort-ascending-symbolic")
         self.pl_desc_btn.add_css_class("flat")
         self.pl_desc_btn.set_tooltip_text("Ordem crescente")
-        self.pl_desc_btn.set_sensitive(False)  # "Padrão" não tem sentido de ordem
         self.pl_desc_btn.connect("toggled", lambda *_: self._pl_sort_changed())
         sort_row.append(self.pl_sort)
         sort_row.append(self.pl_desc_btn)
@@ -409,7 +408,6 @@ class PlaylistsMixin:
     def _pl_sort_changed(self):
         self._pl_sort = _PL_SORTS[self.pl_sort.get_selected()][0]
         self._pl_desc = self.pl_desc_btn.get_active()
-        self.pl_desc_btn.set_sensitive(self._pl_sort != "default")
         self.pl_desc_btn.set_icon_name(
             "view-sort-descending-symbolic" if self._pl_desc
             else "view-sort-ascending-symbolic")

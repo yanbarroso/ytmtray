@@ -353,8 +353,9 @@ class PlaylistSortTest(unittest.TestCase):
         self.assertEqual(
             self.titles_desc("duration"), ["barco", "Zebra", "Árvore", "Céu"])
 
-    def test_padrao_ignora_direcao(self):
-        self.assertEqual(self.titles_desc("default"), self.titles("default"))
+    def test_padrao_decrescente_inverte_a_ordem_da_api(self):
+        self.assertEqual(
+            self.titles_desc("default"), ["Céu", "barco", "Árvore", "Zebra"])
 
     def test_nao_altera_lista_original(self):
         self.sort(self.tracks, "title")
