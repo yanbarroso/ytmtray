@@ -48,13 +48,19 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
         self.set_default_size(POPUP_W, 240)
         self.set_resizable(False)
 
-        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         card.add_css_class("popup-card")
-        for side, value in (("top", 8), ("bottom", 8), ("start", 8), ("end", 8)):
+        for side, value in (("top", 12), ("bottom", 12), ("start", 12), ("end", 12)):
             getattr(card, f"set_margin_{side}")(value)
         self.set_child(card)
 
-        card.append(self._build_now_playing())
+        # Gtk.Box não aplica padding de CSS: o inset interno vem de margens
+        body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
+        for side in ("top", "bottom", "start", "end"):
+            getattr(body, f"set_margin_{side}")(10)
+        card.append(body)
+
+        body.append(self._build_now_playing())
         self.shuffle_btn.set_active(self.backend.shuffle)
         self._apply_repeat()
 
@@ -63,12 +69,14 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
         self.revealer.set_transition_type(Gtk.RevealerTransitionType.SLIDE_DOWN)
         self.revealer.set_transition_duration(200)
         self.revealer.set_vexpand(True)
-        tabs = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        tabs = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         tabs.set_vexpand(True)
         self.tabs_box = tabs
 
         switcher = Gtk.StackSwitcher()
         switcher.add_css_class("popup-tabs")
+        switcher.set_margin_top(2)
+        switcher.set_margin_bottom(2)
         self.tab_switcher = switcher
         self.stack = Gtk.Stack()
         self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
@@ -85,7 +93,7 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
             self._pages[key] = page
         self.stack.connect("notify::visible-child", lambda *_: self._on_tab_changed())
         self.revealer.set_child(tabs)
-        card.append(self.revealer)
+        body.append(self.revealer)
 
         self._load_css()
         self._setup_keys()
@@ -162,8 +170,8 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
     def _set_max_height(self):
         """Reserva altura fixa para a área das abas, mantendo o topo imóvel."""
         expanded_h = self._expanded_height()
-        # mini player (40 px) + margens do card (16 px) + spacing (6 px)
-        tabs_h = max(220, expanded_h - 68)
+        # mini player (40) + margens do card (24) + margens do body (20) + spacing (10) + folga
+        tabs_h = max(220, expanded_h - 100)
         self.tabs_box.set_size_request(-1, tabs_h)
 
     def _ensure_page(self, key):
@@ -240,7 +248,8 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
         if getattr(self, "_collapsed_h", None):
             return self._collapsed_h
         measure = self.get_child().measure(Gtk.Orientation.VERTICAL, POPUP_W)
-        self._collapsed_h = max(180, measure.natural + 2)
+        # measure() não inclui as margens do próprio card (24 px)
+        self._collapsed_h = max(180, measure.natural + 26)
         return self._collapsed_h
 
     def _resize(self):

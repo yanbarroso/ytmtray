@@ -9,7 +9,7 @@ from .widgets import wrap_row
 
 class QueueMixin:
     def _build_queue(self):
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
 
         top = Gtk.Box(spacing=6)
         info = Gtk.Label(label="Fila vazia")

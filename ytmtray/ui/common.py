@@ -45,10 +45,16 @@ searchentry entry:focus-within {
 }
 .now-title { font-weight: 700; }
 .song-title { font-weight: 500; }
+/* botões de ícone do cabeçalho: sem o padding largo do tema */
+.now-action {
+  min-width: 0;
+  min-height: 0;
+  padding: 2px;
+}
 .dim { opacity: 0.62; }
 .dim-label { opacity: 0.62; }
 .chip {
-  padding: 2px 10px;
+  padding: 2px 9px;
   min-height: 22px;
   background: alpha(@theme_fg_color, 0.08);
   border-color: alpha(@borders, 0.6);

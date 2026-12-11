@@ -497,6 +497,8 @@ class UiWidgetsTest(unittest.TestCase):
         b = Backend()
         b.check_auth = lambda _cb: None
         popup = Popup(None, b)
+        # state.json do usuário pode abrir expandido: garante o estado recolhido
+        popup.set_expanded(False, animate=False)
         popup.cover.set_bytes(png)
 
         self.assertEqual(popup.cover.measure(Gtk.Orientation.HORIZONTAL, -1).natural, 64)

@@ -14,9 +14,9 @@ from .widgets import CoverImage
 
 class PlayerMixin:
     def _build_now_playing(self):
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
 
-        top = Gtk.Box(spacing=10)
+        top = Gtk.Box(spacing=8)
         self.cover = CoverImage(size=64)
         self.cover.set_cursor(Gdk.Cursor.new_from_name("pointer"))
         _click(self.cover, lambda: self._open_tab("queue"))
@@ -59,14 +59,16 @@ class PlayerMixin:
         ):
             btn = Gtk.Button.new_from_icon_name(icon)
             btn.add_css_class("flat")
-            btn.set_size_request(26, 26)
+            btn.add_css_class("now-action")
+            btn.set_size_request(24, 24)
             btn.set_tooltip_text(tip)
             btn.connect("clicked", lambda *_, t=tab: self._open_tab(t))
             self.quick_tabs_box.append(btn)
         right.append(self.quick_tabs_box)
         self.expand_btn = Gtk.Button.new_from_icon_name("pan-down-symbolic")
         self.expand_btn.add_css_class("flat")
-        self.expand_btn.set_size_request(26, 26)
+        self.expand_btn.add_css_class("now-action")
+        self.expand_btn.set_size_request(24, 24)
         self.expand_btn.set_tooltip_text("Expandir")
         self.expand_btn.connect("clicked", lambda *_: self.toggle_expanded())
         right.append(self.expand_btn)

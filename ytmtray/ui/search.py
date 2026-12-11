@@ -12,7 +12,7 @@ class SearchMixin:
         self.search_stack = Gtk.Stack()
         self.search_stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
 
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.search_entry = Gtk.SearchEntry()
         self.search_entry.set_hexpand(True)
         self.search_entry.set_placeholder_text("Música, artista, álbum ou playlist…")
@@ -40,7 +40,7 @@ class SearchMixin:
         box.append(self.search_scroll)
         self.search_stack.add_named(box, "results")
 
-        detail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        detail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.detail_header = DetailHeader(
             on_back=lambda: self.search_stack.set_visible_child_name("results"),
             on_play=lambda: self._play_detail(False),

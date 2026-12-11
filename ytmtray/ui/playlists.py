@@ -37,7 +37,7 @@ def _pl_order(item):
 
 class PlaylistsMixin:
     def _build_playlists(self):
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
 
         # banner só aparece quando o login falha (nada de linha fixa "OK")
         self.auth_banner = Gtk.Box(spacing=6)
@@ -60,7 +60,7 @@ class PlaylistsMixin:
         self.playlist_stack = Gtk.Stack()
         self.playlist_stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
 
-        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.playlist_filter = Gtk.SearchEntry()
         self.playlist_filter.set_placeholder_text("Filtrar playlists…")
         self.playlist_filter.connect("search-changed", lambda *_: self._render_playlists())
@@ -69,7 +69,7 @@ class PlaylistsMixin:
         page.append(self._scrolled(self.playlist_list))
         self.playlist_stack.add_named(page, "list")
 
-        detail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        detail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         # Tocar/Embaralhar usam só as faixas já carregadas (paginação de 100)
         self.pl_detail_header = DetailHeader(
             on_back=lambda: self.playlist_stack.set_visible_child_name("list"),
