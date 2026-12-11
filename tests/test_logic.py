@@ -526,6 +526,49 @@ class PlaylistPageTest(unittest.TestCase):
 
 
 class UiWidgetsTest(unittest.TestCase):
+    def test_sort_da_playlist_carrega_todas_as_paginas(self):
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gtk
+
+        if not Gtk.init_check():
+            self.skipTest("sem display gráfico")
+
+        from ytmtray.ui import Popup
+
+        tracks = [Track(f"v{i}", f"Faixa {i:03d}", "Art", duration=i) for i in range(250)]
+        offsets = []
+
+        def fake_page(_self, _pid, offset, limit, cb):
+            offsets.append(offset)
+            chunk = tracks[offset:offset + limit]
+            cb({
+                "tracks": chunk,
+                "total": len(tracks),
+                "has_more": offset + limit < len(tracks),
+            })
+
+        b = Backend()
+        b.check_auth = lambda _cb: None
+        with mock.patch.object(Backend, "playlist_page", fake_page):
+            popup = Popup(None, b)
+            popup.set_expanded(True, tab="library", animate=False)
+            popup._open_playlist_detail({"id": "PL1", "title": "Grande"})
+            popup.pl_sort.set_selected(1)          # Título
+            popup.pl_desc_btn.set_active(True)     # Decrescente
+            titles = [
+                popup.pl_store.get_item(i).track.title
+                for i in range(popup.pl_store.get_n_items())
+            ]
+
+        # sort precisa ordenar o conjunto inteiro, não só a página carregada
+        self.assertEqual(offsets, [0, 100, 200])
+        self.assertEqual(len(titles), 250)
+        self.assertEqual(titles[0], "Faixa 249")
+        self.assertEqual(titles[-1], "Faixa 000")
+        self.assertEqual(popup._pl_view[0].title, "Faixa 249")
+
     def test_capa_mantem_tamanho_fixo_entre_abas(self):
         import gi
 

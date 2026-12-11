@@ -414,6 +414,12 @@ class PlaylistsMixin:
         self.pl_desc_btn.set_tooltip_text(
             "Ordem decrescente" if self._pl_desc else "Ordem crescente")
         self._pl_rebuild()
+        # ordenar o subconjunto já carregado inverteria só 100 por vez: busca o resto
+        if self._pl_sorting() and self._pl_has_more:
+            self._pl_fetch_page()
+
+    def _pl_sorting(self):
+        return self._pl_sort != "default" or self._pl_desc
 
     def _pl_rebuild(self):
         """Reconstrói a lista na ordem escolhida, mantendo a posição do scroll."""
@@ -455,12 +461,18 @@ class PlaylistsMixin:
                 if not tracks:
                     self.pl_detail_header.set_subtitle("Nada encontrado")
                     return
+            before = len(self._pl_tracks)
             self._pl_tracks.extend(tracks)
+            if len(self._pl_tracks) == before:
+                self._pl_has_more = False  # página vazia: evita laço
             self._pl_rebuild()
             n = len(self._pl_tracks)
             self.pl_detail_header.set_subtitle(
                 f"{n} de {self._pl_total}" if self._pl_total else f"{n} músicas"
             )
+            # sort ativo: carrega o resto para ordenar o conjunto inteiro
+            if self._pl_sorting() and self._pl_has_more:
+                self._pl_fetch_page()
 
         self.backend.playlist_page(pid, offset, 100, done)
 
