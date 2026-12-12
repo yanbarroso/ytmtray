@@ -493,6 +493,62 @@ class PlaylistPageTest(unittest.TestCase):
         self.assertFalse(third["has_more"])
         self.assertEqual(self.pages.calls, [None, "t1", "t2"])
 
+    def test_cache_evita_rede_ao_reabrir(self):
+        self.page(0, 100)  # baixa a playlist inteira (5 faixas) e cacheia
+        self.assertEqual(len(self.pages.calls), 3)
+
+        again = self.page(0, 2)
+        self.assertEqual([t.video_id for t in again["tracks"]], ["a", "b"])
+        self.assertEqual(len(self.pages.calls), 3)  # veio do cache
+
+    def test_cache_completo_nao_tem_mais_paginas(self):
+        self.page(0, 100)
+        again = self.page(0, 100)
+        self.assertEqual(again["total"], 5)
+        self.assertFalse(again["has_more"])
+
+    def test_cancel_prefetch_solta_a_memoria(self):
+        self.page(0, 100)
+        self.assertIn("P", self.b._playlist_cache)
+
+        self.b.cancel_prefetch()
+        self.assertNotIn("P", self.b._playlist_cache)
+        self.page(0, 1)
+        self.assertEqual(len(self.pages.calls), 4)  # voltou para a rede
+
+    def test_prefetch_baixa_a_playlist_inteira(self):
+        self.b.prefetch_playlist("P")
+        for _ in range(200):
+            if self.b._playlist_cache.get("P", {}).get("done"):
+                break
+            time.sleep(0.01)
+        entry = self.b._playlist_cache.get("P") or {}
+        self.assertTrue(entry.get("done"))
+        self.assertEqual(
+            [t.video_id for t in entry["tracks"]], ["a", "b", "c", "d", "e"])
+
+    def test_abort_prefetch_no_meio_nao_cai_no_fallback(self):
+        # simula prefetch abortado no meio da 2ª página (st["offset"] avançou
+        # mas _playlist_cache só tinha a 1ª página)
+        p1 = self.b._playlist_page_sync("P", 0, 2, prefetch=True)
+        self.b._playlist_cache["P"] = {
+            "tracks": list(p1["tracks"]), "total": 5, "done": False}
+        self.b._playlist_page_sync("P", 2, 2, prefetch=True)
+        self.b.abort_prefetch()
+
+        # fallback nunca pode ser chamado
+        self.b._playlist_page_fallback = mock.Mock(
+            side_effect=AssertionError("nao deveria cair no fallback"))
+
+        a = self.page(0, 2)
+        b = self.page(2, 2)
+        c = self.page(4, 2)
+        self.assertEqual([t.video_id for t in a["tracks"]], ["a", "b"])
+        self.assertEqual([t.video_id for t in b["tracks"]], ["c", "d"])
+        self.assertEqual([t.video_id for t in c["tracks"]], ["e"])
+        self.assertFalse(c["has_more"])
+        self.assertEqual(self.pages.calls, [None, "t1", "t2"])
+
     def test_offset_menor_que_o_lote_nao_perde_faixas(self):
         first = self.page(0, 1)
         self.assertEqual([t.video_id for t in first["tracks"]], ["a"])
