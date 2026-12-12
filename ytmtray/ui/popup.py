@@ -369,12 +369,22 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
         try:
             if not settings.get_boolean("blur"):
                 return
+            # o popup sempre tem foco: com dynamic-opacity o BMS apaga o blur da
+            # janela em foco, então ele precisa estar desligado para o blur aparecer
+            if settings.get_boolean("dynamic-opacity"):
+                settings.set_boolean("dynamic-opacity", False)
+            # static-blur depende do ator de fundo do desktop e aqui não renderiza
+            if settings.get_boolean("static-blur"):
+                settings.set_boolean("static-blur", False)
             if not settings.get_boolean("enable-all"):
                 # wm_class no Wayland; "ytmtray" cobre o caso de rodar sem app-id
                 nomes = list(settings.get_strv("whitelist"))
                 faltando = [n for n in ("dev.yan.ytmtray", "ytmtray") if n not in nomes]
                 if faltando:
                     settings.set_strv("whitelist", nomes + faltando)
+            # o card arredonda em 16px; o blur precisa do mesmo raio
+            if settings.get_int("corner-radius") != 16:
+                settings.set_int("corner-radius", 16)
         except Exception:
             return
         card = self.get_child()
@@ -383,6 +393,16 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
             getattr(card, f"set_margin_{side}")(0)
         self.add_css_class("popup-window-transparent")
         card.add_css_class("popup-card-blur")
+        try:
+            gtk_settings = Gtk.Settings.get_default()
+            escuro = gtk_settings is None or (
+                gtk_settings.get_property("gtk-application-prefer-dark-theme")
+                or "dark" in (gtk_settings.get_property("gtk-theme-name") or "")
+            )
+        except Exception:
+            escuro = True
+        if not escuro:
+            card.add_css_class("popup-card-blur-light")
 
     def _card_chrome(self):
         """Altura fora do conteúdo: margens do card + body + mini player + spacing."""
