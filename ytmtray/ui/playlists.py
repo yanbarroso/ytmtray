@@ -10,7 +10,7 @@ import unicodedata
 
 from gi.repository import Gio, GLib, GObject, Gtk
 
-from .widgets import CollectionRow, DetailHeader, wrap_row
+from .widgets import CollectionRow, DetailHeader, TrackRow, wrap_row
 
 
 class _PlItem(GObject.Object):
@@ -127,7 +127,7 @@ class PlaylistsMixin:
         )
         self.pl_detail_list.add_css_class("track-list")
         factory = Gtk.SignalListItemFactory()
-        factory.connect("setup", lambda _f, item: None)
+        factory.connect("setup", self._pl_setup)
         factory.connect("bind", self._pl_bind)
         self.pl_detail_list.set_factory(factory)
         scroll = self._scrolled(self.pl_detail_list)
@@ -395,15 +395,24 @@ class PlaylistsMixin:
         self.playlist_stack.set_visible_child_name("detail")
         self._pl_fetch_page()
 
+    def _pl_setup(self, _factory, item):
+        # linha criada uma vez; o bind só troca os textos (ListView recicla)
+        item.set_child(TrackRow(menu_builder=self._track_menu_body))
+
     def _pl_bind(self, _factory, item):
         data = item.get_item()
         current = self.backend.current
         playing = bool(current and data.track.video_id == current.video_id)
-        item.set_child(self._song_widget(
+        item.get_child().set_track(
             data.track,
-            playing,
+            playing=playing,
             on_play=lambda idx=data.index: self.backend.set_queue(self._pl_view, idx),
-        ))
+            actions=[(
+                "list-add-symbolic",
+                "Adicionar à fila",
+                lambda t=data.track: self.backend.enqueue(t),
+            )],
+        )
 
     def _pl_sort_changed(self):
         self._pl_sort = _PL_SORTS[self.pl_sort.get_selected()][0]
@@ -428,9 +437,8 @@ class PlaylistsMixin:
         # a lista é reconstruída do zero: guarda e devolve o scroll
         adj = self.pl_scroll.get_vadjustment()
         pos = adj.get_value()
-        self.pl_store.remove_all()
-        for i, track in enumerate(tracks):
-            self.pl_store.append(_PlItem(track, i))
+        items = [_PlItem(track, i) for i, track in enumerate(tracks)]
+        self.pl_store.splice(0, self.pl_store.get_n_items(), items)
         adj.set_value(pos)
 
     def _pl_fetch_page(self):

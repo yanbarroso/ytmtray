@@ -80,16 +80,21 @@ class CoverImage(Gtk.Overlay):
 
 
 class TrackRow(Gtk.Box):
-    """Linha padrão de música usada em Busca, Detalhe, Playlists e Fila."""
+    """Linha padrão de música usada em Busca, Detalhe, Playlists e Fila.
+
+    Os widgets são criados uma vez: ``set_track`` só troca textos e classes,
+    para a ListView reciclar a linha em vez de reconstruí-la a cada bind.
+    """
 
     def __init__(
         self,
-        track,
+        track=None,
         *,
         playing: bool = False,
         on_play=None,
         actions: list[tuple[str, str, object]] | None = None,
         menu_widget: Gtk.Widget | None = None,
+        menu_builder=None,
     ):
         super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.add_css_class("track-row")
@@ -98,59 +103,106 @@ class TrackRow(Gtk.Box):
         self.set_margin_start(8)
         self.set_margin_end(6)
 
+        self._track = None
+        self._on_play = None
+        self._menu_builder = menu_builder
+        self._menu_track = None
+
         texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         texts.set_hexpand(True)
         texts.set_valign(Gtk.Align.CENTER)
 
         line = Gtk.Box(spacing=4)
-        if playing:
-            eq = Gtk.Image.new_from_icon_name("media-eq-symbolic")
-            eq.add_css_class("eq")
-            line.append(eq)
+        self._eq = Gtk.Image.new_from_icon_name("media-eq-symbolic")
+        self._eq.add_css_class("eq")
+        self._eq.set_visible(False)
+        line.append(self._eq)
 
-        title = Gtk.Label(label=track.title)
-        title.set_ellipsize(Pango.EllipsizeMode.END)
-        title.set_xalign(0)
-        title.add_css_class("playing-title" if playing else "song-title")
-        line.append(title)
+        self._title = Gtk.Label(label="")
+        self._title.set_ellipsize(Pango.EllipsizeMode.END)
+        self._title.set_xalign(0)
+        self._title.add_css_class("song-title")
+        line.append(self._title)
         texts.append(line)
 
-        sub_text = track.artist or track.album
-        if sub_text:
-            sub = Gtk.Label(label=sub_text)
-            sub.set_ellipsize(Pango.EllipsizeMode.END)
-            sub.set_xalign(0)
-            sub.add_css_class("dim")
-            sub.add_css_class("caption")
-            texts.append(sub)
+        self._sub = Gtk.Label(label="")
+        self._sub.set_ellipsize(Pango.EllipsizeMode.END)
+        self._sub.set_xalign(0)
+        self._sub.add_css_class("dim")
+        self._sub.add_css_class("caption")
+        self._sub.set_visible(False)
+        texts.append(self._sub)
 
         self.append(texts)
 
-        if track.duration:
-            dur = Gtk.Label(label=_fmt(track.duration))
-            dur.add_css_class("duration")
-            dur.add_css_class("caption")
-            dur.set_valign(Gtk.Align.CENTER)
-            self.append(dur)
+        self._dur = Gtk.Label(label="")
+        self._dur.add_css_class("duration")
+        self._dur.add_css_class("caption")
+        self._dur.set_valign(Gtk.Align.CENTER)
+        self._dur.set_visible(False)
+        self.append(self._dur)
 
-        if actions:
-            act_box = Gtk.Box(spacing=0)
-            act_box.add_css_class("row-actions")
-            act_box.set_valign(Gtk.Align.CENTER)
-            for icon, tip, cb in actions:
-                btn = Gtk.Button.new_from_icon_name(icon)
-                btn.add_css_class("flat")
-                btn.set_tooltip_text(tip)
-                btn.connect("clicked", lambda *_, fn=cb: fn())
-                act_box.append(btn)
-            self.append(act_box)
+        self._actions_box = Gtk.Box(spacing=0)
+        self._actions_box.add_css_class("row-actions")
+        self._actions_box.set_valign(Gtk.Align.CENTER)
+        self.append(self._actions_box)
 
         if menu_widget is not None:
             menu_widget.set_valign(Gtk.Align.CENTER)
             self.append(menu_widget)
+        elif menu_builder is not None:
+            self._pop = Gtk.Popover()
+            self._pop.connect("show", self._menu_show)
+            btn = Gtk.MenuButton()
+            btn.set_icon_name("view-more-symbolic")
+            btn.add_css_class("flat")
+            btn.set_tooltip_text("Mais opções")
+            btn.set_popover(self._pop)
+            self.append(btn)
 
+        _click(self, self._activate)
+        self.set_track(track, playing=playing, on_play=on_play, actions=actions)
+
+    def _activate(self):
+        if self._on_play is not None:
+            self._on_play()
+
+    def _menu_show(self, pop):
+        """Constrói o corpo do menu no primeiro clique e quando a faixa muda."""
+        if self._track is None or self._track is self._menu_track:
+            return
+        pop.set_child(self._menu_builder(self._track, pop))
+        self._menu_track = self._track
+
+    def set_track(self, track, *, playing: bool = False, on_play=None, actions=None):
+        self._track = track
         if on_play is not None:
-            _click(self, on_play)
+            self._on_play = on_play
+        self._eq.set_visible(bool(playing))
+        self._title.remove_css_class("song-title")
+        self._title.remove_css_class("playing-title")
+        self._title.add_css_class("playing-title" if playing else "song-title")
+        if track is None:
+            self._title.set_text("")
+            self._sub.set_visible(False)
+            self._dur.set_visible(False)
+            return
+        self._title.set_text(track.title)
+        sub_text = track.artist or track.album
+        self._sub.set_text(sub_text or "")
+        self._sub.set_visible(bool(sub_text))
+        self._dur.set_text(_fmt(track.duration) if track.duration else "")
+        self._dur.set_visible(bool(track.duration))
+        if actions is None:
+            return
+        while (child := self._actions_box.get_first_child()) is not None:
+            self._actions_box.remove(child)
+        for icon, tip, cb in actions:
+            btn = Gtk.Button.new_from_icon_name(icon)
+            btn.add_css_class("flat")
+            btn.set_tooltip_text(tip)
+            btn.connect("clicked", lambda *_, fn=cb: fn())
+            self._actions_box.append(btn)
 
 
 class CollectionRow(Gtk.Box):
@@ -260,6 +312,9 @@ class DetailHeader(Gtk.Box):
     def set_subtitle(self, text: str):
         self._subtitle.set_text(text)
         self._subtitle.set_visible(bool(text))
+
+    def get_subtitle(self) -> str:
+        return self._subtitle.get_text()
 
 
 def wrap_row(child: Gtk.Widget, css_class: str | None = None) -> Gtk.ListBoxRow:
