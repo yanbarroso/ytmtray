@@ -61,6 +61,19 @@ def _pl_sorted(tracks, order, desc=False):
     return tracks
 
 
+def _pl_filter(tracks, query):
+    """Faixas cujo título, artista ou álbum casam com o texto (sem acento/caixa)."""
+    q = _norm(query)
+    if not q:
+        return list(tracks)
+    return [
+        t for t in tracks
+        if q in _norm(t.title)
+        or q in _norm(t.artist or "")
+        or q in _norm(t.album or "")
+    ]
+
+
 class PlaylistsMixin:
     def _build_playlists(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -85,6 +98,7 @@ class PlaylistsMixin:
 
         self.playlist_stack = Gtk.Stack()
         self.playlist_stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
+        self._pl_prefetch_timer = 0
 
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.playlist_filter = Gtk.SearchEntry()
@@ -92,17 +106,26 @@ class PlaylistsMixin:
         self.playlist_filter.connect("search-changed", lambda *_: self._render_playlists())
         page.append(self.playlist_filter)
         self.playlist_list = self._listbox()
-        page.append(self._scrolled(self.playlist_list))
+        self.playlist_scroll = self._scrolled(self.playlist_list)
+        self.playlist_scroll.get_vadjustment().connect(
+            "value-changed", lambda *_: self._pl_prefetch_visible())
+        page.append(self.playlist_scroll)
         self.playlist_stack.add_named(page, "list")
 
         detail = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        # Tocar/Embaralhar usam só as faixas já carregadas (paginação de 100)
+        # Tocar/Embaralhar seguem a lista exibida (filtro + ordem)
         self.pl_detail_header = DetailHeader(
-            on_back=lambda: self.playlist_stack.set_visible_child_name("list"),
+            on_back=self._pl_back,
             on_play=lambda: self._play_loaded(self._pl_view, False),
             on_shuffle=lambda: self._play_loaded(self._pl_view, True),
         )
         detail.append(self.pl_detail_header)
+        # busca + filtros na mesma linha
+        # busca dentro da playlist: filtra o que já está carregado, sem ir na API
+        self.pl_search = Gtk.SearchEntry()
+        self.pl_search.set_placeholder_text("Buscar na playlist…")
+        self.pl_search.set_hexpand(True)
+        self.pl_search.connect("search-changed", lambda *_: self._pl_filter_changed())
         # sort da playlist: reordena a lista e o Tocar/Embaralhar segue essa ordem
         self.pl_sort = Gtk.DropDown.new_from_strings([label for _, label in _PL_SORTS])
         self.pl_sort.set_selected(0)
@@ -111,7 +134,13 @@ class PlaylistsMixin:
         self.pl_sort.connect("notify::selected", lambda *_: self._pl_sort_changed())
 
         sort_row = Gtk.Box(spacing=6)
-        sort_row.set_halign(Gtk.Align.END)
+        sort_row.append(self.pl_search)
+        # durante a busca o resto da playlist ainda pode estar chegando: o
+        # spinner avisa que o resultado é parcial
+        self.pl_search_spin = Gtk.Spinner()
+        self.pl_search_spin.set_visible(False)
+        self.pl_search_spin.set_valign(Gtk.Align.CENTER)
+        sort_row.append(self.pl_search_spin)
         self.pl_desc_btn = Gtk.ToggleButton()
         self.pl_desc_btn.set_icon_name("view-sort-ascending-symbolic")
         self.pl_desc_btn.add_css_class("flat")
@@ -134,9 +163,6 @@ class PlaylistsMixin:
         scroll.get_vadjustment().connect("value-changed", self._on_pl_scroll)
         self.pl_scroll = scroll
         detail.append(scroll)
-        self.pl_more = Gtk.Spinner()
-        self.pl_more.set_visible(False)
-        detail.append(self.pl_more)
         self.playlist_stack.add_named(detail, "detail")
 
         box.append(self.playlist_stack)
@@ -146,6 +172,7 @@ class PlaylistsMixin:
         self._pl_view = []
         self._pl_sort = "default"
         self._pl_desc = False
+        self._pl_query = ""
         self._pl_total = 0
         self._pl_has_more = False
         self._pl_page_loading = False
@@ -243,7 +270,11 @@ class PlaylistsMixin:
     # ---------- lista ----------
 
     def _on_lib_visible(self):
-        if self.stack.get_visible_child_name() == "library" and self.backend.auth:
+        if self.stack.get_visible_child_name() != "library":
+            # saiu da aba: mata o prefetch e solta a memória das playlists
+            self.backend.cancel_prefetch()
+            return
+        if self.backend.auth:
             self._load_playlists(force=True)
 
     def _load_playlists(self, force=False):
@@ -284,6 +315,7 @@ class PlaylistsMixin:
             return
         self._pl_render_token = getattr(self, "_pl_render_token", 0) + 1
         self._clear(self.playlist_list)
+        self._playlist_rows = []
         query = _norm(self.playlist_filter.get_text().strip())
         items = [
             d for d in getattr(self, "_playlist_items", [])
@@ -296,7 +328,37 @@ class PlaylistsMixin:
             )
             return
         for item in items:
-            self.playlist_list.append(self._playlist_row(item))
+            row = self._playlist_row(item)
+            self._playlist_rows.append((item.get("id", ""), row))
+            self.playlist_list.append(row)
+        # depois do layout: pré-carrega o que está na tela
+        GLib.idle_add(lambda: (self._pl_prefetch_visible(), False)[-1])
+
+    def _pl_prefetch_visible(self):
+        """Depois de 400 ms sem mexer na lista, pré-carrega o que está na tela."""
+        if self._pl_prefetch_timer:
+            GLib.source_remove(self._pl_prefetch_timer)
+        self._pl_prefetch_timer = GLib.timeout_add(400, self._pl_prefetch_now)
+
+    def _pl_prefetch_now(self):
+        self._pl_prefetch_timer = 0
+        if self.playlist_stack.get_visible_child_name() != "list":
+            return False
+        adj = self.playlist_scroll.get_vadjustment()
+        top = adj.get_value()
+        bottom = top + adj.get_page_size()
+        for pid, row in self._playlist_rows:
+            if not pid:
+                continue
+            ok, rect = row.compute_bounds(self.playlist_list)
+            if not ok:
+                continue
+            y = rect.origin.y
+            if y < bottom and y + rect.size.height > top:
+                # uma de cada vez: a fila do prefetch é curta de propósito
+                self.backend.prefetch_playlist(pid)
+                break
+        return False
 
     def _playlist_row(self, item):
         pid = item.get("id", "")
@@ -325,7 +387,15 @@ class PlaylistsMixin:
                 item["cover"],
                 lambda b, p=pid, w=card.cover, t=token: self._pl_cover_ready(b, p, w, t),
             )
-        return wrap_row(card)
+        row = wrap_row(card)
+        # hover: pré-carrega a playlist que o clique vai abrir (fura a fila)
+        motion = Gtk.EventControllerMotion()
+        motion.connect(
+            "enter",
+            lambda *_, p=pid: self.backend.prefetch_playlist(p, priority=True),
+        )
+        row.add_controller(motion)
+        return row
 
     def _pl_shuffle(self, item):
         pid = item.get("id", "")
@@ -379,7 +449,13 @@ class PlaylistsMixin:
 
     # ---------- detalhe paginado ----------
 
+    def _pl_back(self):
+        self.playlist_stack.set_visible_child_name("list")
+        self._pl_prefetch_visible()
+
     def _open_playlist_detail(self, item):
+        # abrir manda mais que pré-carregar as outras: para o prefetch
+        self.backend.abort_prefetch()
         self._pl_detail = item
         self._pl_tracks = []
         self._pl_view = []
@@ -389,8 +465,6 @@ class PlaylistsMixin:
         self._pl_req += 1
         self.pl_detail_header.set_title(item.get("title", "?"))
         self.pl_detail_header.set_subtitle("")
-        self.pl_more.stop()
-        self.pl_more.set_visible(False)
         self.pl_store.remove_all()
         self.playlist_stack.set_visible_child_name("detail")
         self._pl_fetch_page()
@@ -423,16 +497,36 @@ class PlaylistsMixin:
         self.pl_desc_btn.set_tooltip_text(
             "Ordem decrescente" if self._pl_desc else "Ordem crescente")
         self._pl_rebuild()
-        # ordenar o subconjunto já carregado inverteria só 100 por vez: busca o resto
-        if self._pl_sorting() and self._pl_has_more:
+        if self._pl_has_more:
             self._pl_fetch_page()
 
-    def _pl_sorting(self):
-        return self._pl_sort != "default" or self._pl_desc
+    def _pl_filter_changed(self):
+        self._pl_query = self.pl_search.get_text()
+        self._pl_rebuild()
+        # busca/ordem valem sobre a playlist inteira: pede o resto de uma vez
+        if self._pl_query and self._pl_has_more:
+            self._pl_fetch_page()
 
-    def _pl_rebuild(self):
-        """Reconstrói a lista na ordem escolhida, mantendo a posição do scroll."""
-        tracks = _pl_sorted(self._pl_tracks, self._pl_sort, self._pl_desc)
+    def _pl_rebuild(self, desde=None):
+        """Aplica filtro + ordem, mantendo a posição do scroll.
+
+        ``desde``: índice a partir do qual chegaram faixas novas (paginação).
+        ``splice`` emite um único sinal ``items-changed`` em vez de um por faixa.
+        """
+        if (desde is not None and not self._pl_query
+                and self._pl_sort == "default" and not self._pl_desc):
+            self._pl_view = list(self._pl_tracks)
+            start = self.pl_store.get_n_items()
+            novos = [
+                _PlItem(self._pl_view[i], i)
+                for i in range(start, len(self._pl_view))
+            ]
+            if novos:
+                self.pl_store.splice(start, 0, novos)
+            self._pl_update_subtitle()
+            return
+        tracks = _pl_sorted(
+            _pl_filter(self._pl_tracks, self._pl_query), self._pl_sort, self._pl_desc)
         self._pl_view = tracks
         # a lista é reconstruída do zero: guarda e devolve o scroll
         adj = self.pl_scroll.get_vadjustment()
@@ -440,6 +534,29 @@ class PlaylistsMixin:
         items = [_PlItem(track, i) for i, track in enumerate(tracks)]
         self.pl_store.splice(0, self.pl_store.get_n_items(), items)
         adj.set_value(pos)
+        self._pl_update_subtitle()
+
+    def _pl_update_subtitle(self):
+        n = len(self._pl_tracks)
+        carregando = self._pl_page_loading or self._pl_has_more
+        # busca com o resto ainda chegando: avisa que o resultado é parcial
+        self.pl_search_spin.set_visible(bool(carregando and self._pl_query))
+        if carregando and self._pl_query:
+            self.pl_search_spin.start()
+        else:
+            self.pl_search_spin.stop()
+        if carregando:
+            total = f" de {self._pl_total}" if self._pl_total else ""
+            texto = "Buscando" if self._pl_query else "Carregando"
+            contagem = f" {n}{total}" if n or total else ""
+            self.pl_detail_header.set_subtitle(f"{texto}…{contagem}")
+        elif self._pl_query:
+            mostrados = len(self._pl_view)
+            self.pl_detail_header.set_subtitle(
+                f"{mostrados} de {n}" if mostrados else "Nada encontrado")
+        else:
+            # o total da API pode contar faixa indisponível (fica n de n+1)
+            self.pl_detail_header.set_subtitle(f"{n} músicas")
 
     def _pl_fetch_page(self):
         item = getattr(self, "_pl_detail", None)
@@ -448,19 +565,19 @@ class PlaylistsMixin:
         if self._pl_tracks and not self._pl_has_more:
             return
         self._pl_page_loading = True
-        self.pl_more.set_visible(True)
-        self.pl_more.start()
+        self._pl_update_subtitle()
         pid = item.get("id", "")
         req = self._pl_req
         offset = len(self._pl_tracks)
+        # página de 100 esparrama o custo de montar a lista: cada página vira
+        # um append pequeno, em vez de 1.000 itens de uma vez (travava a UI)
+        limit = 100
 
         def done(result, pid=pid, req=req):
             # usuário abriu outra playlist enquanto a página voltava
             if req != self._pl_req or not self._pl_detail or self._pl_detail.get("id") != pid:
                 return
             self._pl_page_loading = False
-            self.pl_more.stop()
-            self.pl_more.set_visible(False)
             tracks = result.get("tracks") or []
             self._pl_total = int(result.get("total") or 0)
             self._pl_has_more = bool(result.get("has_more"))
@@ -473,16 +590,13 @@ class PlaylistsMixin:
             self._pl_tracks.extend(tracks)
             if len(self._pl_tracks) == before:
                 self._pl_has_more = False  # página vazia: evita laço
-            self._pl_rebuild()
-            n = len(self._pl_tracks)
-            self.pl_detail_header.set_subtitle(
-                f"{n} de {self._pl_total}" if self._pl_total else f"{n} músicas"
-            )
-            # sort ativo: carrega o resto para ordenar o conjunto inteiro
-            if self._pl_sorting() and self._pl_has_more:
+            self._pl_rebuild(before)
+            # continua carregando enquanto o usuário está no detalhe: sort e
+            # busca ficam instantâneos sobre a lista inteira
+            if self._pl_has_more and self.playlist_stack.get_visible_child_name() == "detail":
                 self._pl_fetch_page()
 
-        self.backend.playlist_page(pid, offset, 100, done)
+        self.backend.playlist_page(pid, offset, limit, done)
 
     def _on_pl_scroll(self, adj):
         if not self._pl_has_more or self._pl_page_loading:

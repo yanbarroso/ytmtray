@@ -319,9 +319,10 @@ class PlaylistSortTest(unittest.TestCase):
     """Ordenação das faixas no detalhe da playlist."""
 
     def setUp(self):
-        from ytmtray.ui.playlists import _pl_sorted
+        from ytmtray.ui.playlists import _pl_filter, _pl_sorted
 
         self.sort = _pl_sorted
+        self.filter = _pl_filter
         self.tracks = [
             Track("a1", "Zebra", "Ana", "B", 200),
             Track("b2", "Árvore", "Zé", "A", 130),
@@ -352,6 +353,17 @@ class PlaylistSortTest(unittest.TestCase):
         self.assertEqual(self.titles_desc("title"), ["Zebra", "Céu", "barco", "Árvore"])
         self.assertEqual(
             self.titles_desc("duration"), ["barco", "Zebra", "Árvore", "Céu"])
+
+    def test_busca_filtra_titulo_artista_e_album(self):
+        # sem acento/caixa e casando em qualquer um dos três campos
+        self.assertEqual(
+            [t.title for t in self.filter(self.tracks, "ze")], ["Zebra", "Árvore"])
+        self.assertEqual([t.title for t in self.filter(self.tracks, "bar")], ["barco"])
+        self.assertEqual([t.title for t in self.filter(self.tracks, "ceu")], ["Céu"])
+        self.assertEqual(
+            [t.title for t in self.filter(self.tracks, "ana")], ["Zebra", "Céu"])
+        self.assertEqual(self.filter(self.tracks, ""), self.tracks)
+        self.assertEqual(self.filter(self.tracks, "nada"), [])
 
     def test_padrao_decrescente_inverte_a_ordem_da_api(self):
         self.assertEqual(
@@ -618,12 +630,108 @@ class UiWidgetsTest(unittest.TestCase):
                 for i in range(popup.pl_store.get_n_items())
             ]
 
-        # sort precisa ordenar o conjunto inteiro, não só a página carregada
+        # sort precisa ordenar o conjunto inteiro numa única chamada ao backend
         self.assertEqual(offsets, [0, 100, 200])
         self.assertEqual(len(titles), 250)
         self.assertEqual(titles[0], "Faixa 249")
         self.assertEqual(titles[-1], "Faixa 000")
         self.assertEqual(popup._pl_view[0].title, "Faixa 249")
+        # terminou de carregar: não fica "N de total" (total da API conta faixas
+        # indisponíveis, então o número final pode ser menor)
+        self.assertEqual(popup.pl_detail_header.get_subtitle(), "250 músicas")
+
+    def test_detalhe_carrega_tudo_sozinho_e_filtra(self):
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gtk
+
+        if not Gtk.init_check():
+            self.skipTest("sem display gráfico")
+
+        from ytmtray.ui import Popup
+
+        tracks = [Track(f"v{i}", f"Faixa {i:03d}", "Art", duration=i) for i in range(250)]
+        offsets = []
+
+        def fake_page(_self, _pid, offset, limit, cb):
+            offsets.append(offset)
+            chunk = tracks[offset:offset + limit]
+            cb({
+                "tracks": chunk,
+                "total": len(tracks),
+                "has_more": offset + limit < len(tracks),
+            })
+
+        b = Backend()
+        b.check_auth = lambda _cb: None
+        with mock.patch.object(Backend, "playlist_page", fake_page):
+            popup = Popup(None, b)
+            popup.set_expanded(True, tab="library", animate=False)
+            # sem escolher ordenação: o detalhe carrega o resto sozinho
+            popup._open_playlist_detail({"id": "PL1", "title": "Grande"})
+
+            self.assertEqual(offsets, [0, 100, 200])
+            self.assertEqual(popup.pl_store.get_n_items(), 250)
+            self.assertEqual(popup.pl_detail_header.get_subtitle(), "250 músicas")
+
+            # busca é local: filtra sem chamar a API de novo
+            popup.pl_search.set_text("Faixa 24")
+            popup._pl_filter_changed()
+            self.assertEqual(offsets, [0, 100, 200])
+            self.assertEqual(popup.pl_store.get_n_items(), 10)
+            self.assertEqual(popup.pl_detail_header.get_subtitle(), "10 de 250")
+
+            popup.pl_search.set_text("zzz")
+            popup._pl_filter_changed()
+            self.assertEqual(popup.pl_store.get_n_items(), 0)
+            self.assertEqual(popup.pl_detail_header.get_subtitle(), "Nada encontrado")
+
+            # limpar a busca volta ao conjunto inteiro
+            popup.pl_search.set_text("")
+            popup._pl_filter_changed()
+            self.assertEqual(popup.pl_store.get_n_items(), 250)
+
+    def test_busca_avisa_enquanto_o_resto_carrega(self):
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gtk
+
+        if not Gtk.init_check():
+            self.skipTest("sem display gráfico")
+
+        from ytmtray.ui import Popup
+
+        tracks = [Track(f"v{i}", f"Faixa {i:03d}", "Art", duration=i) for i in range(250)]
+        pend = []
+
+        def fake_page(_self, _pid, offset, limit, cb):
+            if offset == 0:
+                cb({"tracks": tracks[:100], "total": 250, "has_more": True})
+            else:
+                pend.append(cb)
+
+        b = Backend()
+        b.check_auth = lambda _cb: None
+        with mock.patch.object(Backend, "playlist_page", fake_page):
+            popup = Popup(None, b)
+            popup.set_expanded(True, tab="library", animate=False)
+            popup._open_playlist_detail({"id": "PL1", "title": "Grande"})
+            self.assertEqual(len(pend), 1)
+
+            # busca numa faixa que ainda não chegou: precisa avisar
+            popup.pl_search.set_text("Faixa 24")
+            popup._pl_filter_changed()
+            self.assertEqual(popup.pl_store.get_n_items(), 0)
+            self.assertEqual(
+                popup.pl_detail_header.get_subtitle(), "Buscando… 100 de 250")
+            self.assertTrue(popup.pl_search_spin.get_visible())
+
+            pend[0]({"tracks": tracks[100:], "total": 250, "has_more": False})
+            self.assertEqual(
+                popup.pl_detail_header.get_subtitle(), "10 de 250")
+            self.assertFalse(popup.pl_search_spin.get_visible())
 
     def test_capa_mantem_tamanho_fixo_entre_abas(self):
         import gi
