@@ -8,14 +8,15 @@ import os
 from gi.repository import Gdk, Gio, GLib, Gtk
 
 from ..backend import CONFIG_DIR, Backend
-from .common import CSS, POPUP_H, POPUP_W, STATE_FILE, TABS
+from .common import CSS, POPUP_H, POPUP_RADIUS, POPUP_W, STATE_FILE, TABS
 from .player import PlayerMixin
 from .playlists import PlaylistsMixin
 from .queue import QueueMixin
 from .search import SearchMixin
 
-# schema/settings do Blur my Shell (componente "applications")
+# schema/settings do Blur my Shell (raiz e componente "applications")
 BMS_SCHEMA = "org.gnome.shell.extensions.blur-my-shell.applications"
+BMS_ROOT_SCHEMA = "org.gnome.shell.extensions.blur-my-shell"
 BMS_SCHEMA_DIRS = (
     os.path.expanduser(
         "~/.local/share/gnome-shell/extensions/blur-my-shell@aunetx/schemas"
@@ -24,16 +25,24 @@ BMS_SCHEMA_DIRS = (
 )
 
 
-def _blur_shell_settings():
-    """Settings de blur de aplicações do Blur my Shell, ou None se não instalado."""
+def _blur_shell_settings(schema_name: str = BMS_SCHEMA):
+    """Settings do Blur my Shell, ou None se não instalado."""
     source = Gio.SettingsSchemaSource.get_default()
     for path in BMS_SCHEMA_DIRS:
         if not os.path.isdir(path):
             continue
         source = Gio.SettingsSchemaSource.new_from_directory(path, source, False)
         break
-    schema = source.lookup(BMS_SCHEMA, False) if source else None
+    schema = source.lookup(schema_name, False) if source else None
     return Gio.Settings.new_full(schema, None, None) if schema else None
+
+
+def _power_saver_active() -> bool:
+    """Modo economia de energia do sistema (mesma fonte que o Blur my Shell usa)."""
+    try:
+        return bool(Gio.PowerProfileMonitor.dup_default().get_power_saver_enabled())
+    except Exception:
+        return False
 
 
 class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
@@ -44,6 +53,7 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
         self._cover_for = None
         self._progress_vid = None
         self._layer = None
+        self._blur_on = None
         self._search_timer = 0
         self._results = None
         self._shown = 18
@@ -118,6 +128,10 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
 
         self._load_css()
         self._apply_blur_shell()
+        self._watch_blur_shell()
+        # o scale factor só é conhecido depois do mapeamento: reaplica para o
+        # raio do blur casar com o card em telas fracionárias
+        self.connect("map", lambda *_: self._apply_blur_shell())
         self._setup_keys()
 
         backend.connect("queue-changed", lambda *_: self._refresh_queue())
@@ -183,6 +197,20 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
         if mon is None:
             mon = display.get_monitors().get_item(0)
         return mon.get_geometry().height if mon else 720
+
+    def _surface_scale(self) -> float:
+        """Scale fracionário do monitor (ex.: 1.25); o do widget é inteiro (2)."""
+        try:
+            display = self.get_display()
+            surface = self.get_surface()
+            mon = display.get_monitor_at_surface(surface) if surface else None
+            if mon is None:
+                mon = display.get_monitors().get_item(0)
+            if mon is not None:
+                return float(mon.get_scale())
+        except Exception:
+            pass
+        return float(max(1, self.get_scale_factor()))
 
     def _expanded_height(self):
         """Altura fixa quando expandido: limitada a 70% do monitor, sem pular entre abas."""
@@ -357,18 +385,78 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
 
     # ---------- blur do shell ----------
 
+    def _blur_available(self) -> bool:
+        """O Blur my Shell está desenhando blur atrás das janelas agora?
+
+        No modo economia de energia ele pausa todo o blur, mesmo com o
+        componente ligado; aí o popup precisa voltar a ser opaco.
+        """
+        settings = _blur_shell_settings()
+        if settings is None or self.get_application() is None:
+            return False
+        try:
+            if not settings.get_boolean("blur"):
+                return False
+            root = _blur_shell_settings(BMS_ROOT_SCHEMA)
+            if (
+                root is not None
+                and root.get_boolean("power-saver")
+                and _power_saver_active()
+            ):
+                return False
+        except Exception:
+            return False
+        return True
+
+    def _watch_blur_shell(self):
+        """Reavalia o fallback quando o modo economia ou o Blur my Shell mudam."""
+        self._blur_watch = []
+        for name in (BMS_SCHEMA, BMS_ROOT_SCHEMA):
+            settings = _blur_shell_settings(name)
+            if settings is not None:
+                settings.connect("changed", lambda *_: self._apply_blur_shell())
+                self._blur_watch.append(settings)
+        try:
+            self._power_monitor = Gio.PowerProfileMonitor.dup_default()
+            self._power_monitor.connect(
+                "notify::power-saver-enabled", lambda *_: self._apply_blur_shell()
+            )
+        except Exception:
+            self._power_monitor = None
+
     def _apply_blur_shell(self):
         """Fica translúcido quando o Blur my Shell desenha blur atrás da janela.
 
         O blur é do compositor: o card só precisa deixar transparecer. Sem a
-        extensão (ou com o blur de aplicações desligado) fica opaco como antes.
+        extensão (ou com o blur desligado, inclusive no modo economia de
+        energia) fica opaco como antes.
         """
-        settings = _blur_shell_settings()
-        if settings is None or self.get_application() is None:
+        card = self.get_child()
+        if card is None:
             return
-        try:
-            if not settings.get_boolean("blur"):
+        # janela transparente nos dois estados: é o card que desenha o fundo,
+        # então os cantos ficam arredondados mesmo sem blur
+        self.add_css_class("popup-window-transparent")
+        if not self._blur_available():
+            if self._blur_on is False:
                 return
+            self._blur_on = False
+            card.remove_css_class("popup-card-blur")
+            card.remove_css_class("popup-card-blur-light")
+            card.add_css_class("popup-card-opaque")
+            # margem 0 nos dois estados: a extensão ancora a janela no painel e
+            # qualquer inset vira um vão entre o card e a tray
+            for side in ("top", "bottom", "start", "end"):
+                getattr(card, f"set_margin_{side}")(0)
+            if self._restored:
+                self._resize()
+            self._repaint_surface()
+            return
+
+        settings = _blur_shell_settings()
+        self._blur_on = True
+        card.remove_css_class("popup-card-opaque")
+        try:
             # o popup sempre tem foco: com dynamic-opacity o BMS apaga o blur da
             # janela em foco, então ele precisa estar desligado para o blur aparecer
             if settings.get_boolean("dynamic-opacity"):
@@ -382,16 +470,16 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
                 faltando = [n for n in ("dev.yan.ytmtray", "ytmtray") if n not in nomes]
                 if faltando:
                     settings.set_strv("whitelist", nomes + faltando)
-            # o card arredonda em 16px; o blur precisa do mesmo raio
-            if settings.get_int("corner-radius") != 16:
-                settings.set_int("corner-radius", 16)
+            # raio vem de POPUP_RADIUS (mesma fonte do CSS); BMS usa pixels
+            # físicos, converte com o scale fracionário do monitor
+            raio = round(POPUP_RADIUS * max(1.0, self._surface_scale()))
+            if settings.get_int("corner-radius") != raio:
+                settings.set_int("corner-radius", raio)
         except Exception:
             return
-        card = self.get_child()
         # sem margem: o blur cobre o retângulo da janela e arredonda os cantos
         for side in ("top", "bottom", "start", "end"):
             getattr(card, f"set_margin_{side}")(0)
-        self.add_css_class("popup-window-transparent")
         card.add_css_class("popup-card-blur")
         try:
             gtk_settings = Gtk.Settings.get_default()
@@ -403,6 +491,18 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
             escuro = True
         if not escuro:
             card.add_css_class("popup-card-blur-light")
+        self._repaint_surface()
+
+    def _repaint_surface(self):
+        """Repinta a janela depois de trocar a classe do card.
+
+        O GTK mantém os pixels antigos quando só a classe CSS muda; sem isso o
+        blur do shell voltava apenas no próximo mapeamento (fechar e abrir).
+        """
+        self.queue_draw()
+        surface = self.get_surface()
+        if surface is not None:
+            surface.queue_render()
 
     def _card_chrome(self):
         """Altura fora do conteúdo: margens do card + body + mini player + spacing."""

@@ -9,19 +9,27 @@ from gi.repository import GdkPixbuf, Gtk
 from ..backend import CONFIG_DIR
 
 POPUP_W, POPUP_H = 360, 520
+# raio único do card (px lógicos): usado no CSS e convertido pro BMS em popup.py
+POPUP_RADIUS = 16
 STATE_FILE = os.path.join(CONFIG_DIR, "state.json")
 TABS = ("search", "queue", "library")
 
 CSS = """
+/* base do card: raio/borda moram só aqui; estados abaixo sobrescrevem só o fundo */
 .popup-card {
   background: @theme_bg_color;
-  border-radius: 16px;
+  border-radius: __POPUP_RADIUS__px;
   border: 1px solid alpha(@borders, 0.55);
-  box-shadow: 0 8px 28px rgba(0,0,0,0.35);
 }
 /* Blur my Shell ativo: janela transparente; o card recebe o mesmo tint dos
  * popups do shell (.bms-popup-background-dark/light da extensão), sobre o blur */
 .popup-window-transparent { background: transparent; }
+/* modo economia de energia: sem blur atrás, o card fica sólido com o tom dos
+ * popups do shell; a janela continua transparente para os cantos arredondados
+ * não virarem um retângulo */
+.popup-card.popup-card-opaque {
+  background: #36363a;
+}
 .popup-card-blur {
   background: rgba(30, 30, 33, 0.5);
   border-color: rgba(255, 255, 255, 0.06);
@@ -139,6 +147,8 @@ listview.track-list > row:hover {
 }
 .dragging { opacity: 0.5; }
 """
+
+CSS = CSS.replace("__POPUP_RADIUS__", str(POPUP_RADIUS))
 
 
 

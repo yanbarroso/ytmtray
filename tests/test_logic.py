@@ -813,5 +813,58 @@ class UiWidgetsTest(unittest.TestCase):
         self.assertEqual(popup.cover.measure(Gtk.Orientation.VERTICAL, -1).natural, 64)
 
 
+class BlurFallbackTest(unittest.TestCase):
+    """O popup fica opaco quando o Blur my Shell pausa o blur no modo economia."""
+
+    def _available(self, blur=True, power_saver=True, energy=False):
+        from ytmtray.ui import popup as popup_mod
+
+        apps = mock.Mock(get_boolean=lambda _k: blur)
+        root = mock.Mock(get_boolean=lambda _k: power_saver)
+        with mock.patch.object(
+            popup_mod,
+            "_blur_shell_settings",
+            side_effect=lambda name=popup_mod.BMS_SCHEMA: (
+                root if name == popup_mod.BMS_ROOT_SCHEMA else apps
+            ),
+        ), mock.patch.object(popup_mod, "_power_saver_active", return_value=energy):
+            return popup_mod.Popup._blur_available(
+                mock.Mock(get_application=lambda: True)
+            )
+
+    def test_modo_economia_pausa_o_blur(self):
+        self.assertTrue(self._available(energy=False))
+        self.assertFalse(self._available(energy=True))
+        self.assertFalse(self._available(blur=False))
+
+    def test_bms_sem_power_saver_ignora_o_modo(self):
+        self.assertTrue(self._available(power_saver=False, energy=True))
+
+    def test_raio_tem_fonte_unica(self):
+        from ytmtray.ui.common import CSS, POPUP_RADIUS
+
+        self.assertIn(f"border-radius: {POPUP_RADIUS}px", CSS)
+        self.assertNotIn("__POPUP_RADIUS__", CSS)
+        # props repetidas moram só na base; o estado opaco sobrescreve só o fundo
+        opaque = CSS.split(".popup-card.popup-card-opaque {")[1].split("}")[0]
+        self.assertNotIn("border:", opaque)
+        self.assertNotIn("box-shadow", opaque)
+        self.assertNotIn("box-shadow", CSS.split(".popup-card {")[1].split("}")[0])
+
+    def test_popup_fica_opaco_e_arredondado_sem_blur(self):
+        from ytmtray.ui import popup as popup_mod
+
+        backend = Backend()
+        backend.check_auth = lambda _cb: None
+        with mock.patch.object(popup_mod.Popup, "_blur_available", return_value=False):
+            popup = popup_mod.Popup(None, backend)
+        card = popup.get_child()
+        self.assertIn("popup-card-opaque", card.get_css_classes())
+        self.assertNotIn("popup-card-blur", card.get_css_classes())
+        self.assertEqual(card.get_margin_top(), 0)
+        # janela transparente mesmo sem blur: senão os cantos viram retângulo
+        self.assertIn("popup-window-transparent", popup.get_css_classes())
+
+
 if __name__ == "__main__":
     unittest.main()
