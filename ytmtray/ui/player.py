@@ -76,13 +76,9 @@ class PlayerMixin:
 
         box.append(top)
 
-        self.progress = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1, 1)
-        self.progress.set_draw_value(False)
-        self.progress.set_sensitive(False)
-        self.progress.connect("change-value", self._on_seek)
-        box.append(self.progress)
-
-        times = Gtk.Box(spacing=6)
+        # tempos acima da barra: 0:00 à esquerda, 0:00 à direita
+        self.times_box = Gtk.Box(spacing=6)
+        self.times_box.set_margin_bottom(0)
         self.time_lbl = Gtk.Label(label="0:00")
         self.dur_lbl = Gtk.Label(label="0:00")
         for lab, align in ((self.time_lbl, 0), (self.dur_lbl, 1)):
@@ -90,8 +86,22 @@ class PlayerMixin:
             lab.add_css_class("caption")
             lab.set_xalign(align)
             lab.set_hexpand(True)
-            times.append(lab)
-        box.append(times)
+            # mesma margem da trilha (ver css .player-seek): texto nas pontas
+            lab.set_margin_start(12)
+            lab.set_margin_end(12)
+            self.times_box.append(lab)
+        # tempos e barra no mesmo bloco (spacing 0): texto encostado na trilha
+        seek = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
+        self.seek_box = seek
+        seek.append(self.times_box)
+
+        self.progress = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1, 1)
+        self.progress.add_css_class("player-seek")
+        self.progress.set_draw_value(False)
+        self.progress.set_sensitive(False)
+        self.progress.connect("change-value", self._on_seek)
+        seek.append(self.progress)
+        box.append(seek)
 
         controls = Gtk.Box(spacing=4)
         self.controls_box = controls
@@ -141,8 +151,6 @@ class PlayerMixin:
         vol.append(self.vol_lbl)
         box.append(vol)
 
-        times_box = times
-        self.times_box = times_box
         self.player_box = box
         return box
     def _set_mini(self, on):
@@ -150,8 +158,7 @@ class PlayerMixin:
             return
         self._compact = on
         for widget in (
-            self.progress,
-            self.times_box,
+            self.seek_box,
             self.controls_box,
             self.vol_box,
             self.quick_tabs_box,

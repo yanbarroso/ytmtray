@@ -35,6 +35,25 @@ CSS = """
   background: alpha(@theme_fg_color, 0.08);
   box-shadow: 0 2px 6px rgba(0,0,0,0.35);
 }
+/* barra de progresso do player: trilha com margem fixa (o padrão do tema
+   varia por versão) para os rótulos de tempo encostarem nas pontas */
+scale.player-seek trough {
+  margin-left: 12px;
+  margin-right: 12px;
+  /* o padrão do tema é quase da cor do card: a trilha some e a barra parece
+     começar onde está o preenchimento */
+  background-color: alpha(@theme_fg_color, 0.16);
+  min-height: 4px;
+  border-radius: 2px;
+}
+scale.player-seek {
+  min-height: 14px;
+  padding: 0;
+}
+scale.player-seek slider {
+  min-height: 16px;
+  min-width: 16px;
+}
 /* knob só aparece no hover/arraste */
 scale slider {
   opacity: 0;
