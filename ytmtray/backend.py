@@ -22,6 +22,8 @@ CONFIG_DIR = os.path.expanduser(
 BROWSER_JSON = os.path.join(CONFIG_DIR, "browser.json")
 CACHE_DIR = os.path.expanduser(os.environ.get("YTMTRAY_CACHE", "~/.cache/ytmtray"))
 PLAYLISTS_CACHE = os.path.join(CACHE_DIR, "playlists.json")
+# teto do cache de sessão de playlists (ver GLOSSARY.md e docs/adr/0001)
+_MAX_PLAYLISTS = 3
 
 
 def _ytdlp_path() -> str:
@@ -226,17 +228,18 @@ class Backend(GObject.Object):
         self.shuffle = False
         self._last_volume = 70
         self._liked: set[str] = set()
-        # pid -> {"offset", "token", "pending", "total", "started"}; pending é
-        # só o resto de uma página da API (<= ~100), nunca a playlist inteira.
+        # pid -> {"offset", "token", "pending", "total", "started", "tracks",
+        # "done"}: uma estrutura só por playlist, que serve tanto a paginação da
+        # UI quanto o prefetch (ver GLOSSARY.md: cache de sessão).
         self._playlist_state: dict[str, dict] = {}
-        # lock por playlist: o prefetch de uma não trava a UI que abre outra
+        # locks das playlists em cache, para descartar junto com o estado
         self._playlist_locks: dict[str, threading.Lock] = {}
         self._playlist_lock = threading.Lock()
-        # pid -> {"tracks": [...], "total": int, "done": bool}
-        # cache só em memória: sai da aba Playlists e some (ver cancel_prefetch)
-        self._playlist_cache: dict[str, dict] = {}
+        # ordem LRU: o último é o mais recente
+        self._state_order: list[str] = []
         self._prefetch_queue: list[str] = []
         self._prefetch_active: set[str] = set()
+        self._prefetch_current: str | None = None
         self._prefetch_abort = threading.Event()
         self._prefetch_gen = 0
         self._prefetch_thread: threading.Thread | None = None
@@ -520,21 +523,23 @@ class Backend(GObject.Object):
         self._async(work, done=done)
 
     def prefetch_playlist(self, pid: str, *, priority: bool = False):
-        """Baixa uma playlist visível em segundo plano (só memória).
+        """Baixa uma playlist visível em segundo plano (cache de sessão).
 
-        ``priority`` é o hover: fura a fila. O prefetch do scroll só entra
-        quando nada está na frente, para não competir com a UI.
+        ``priority`` é o hover: interrompe o prefetch em curso e fura a fila.
+        O prefetch do scroll só entra quando nada está na frente, para não
+        competir com a UI.
         """
         if not pid:
             return
         with self._prefetch_lock:
-            entry = self._playlist_cache.get(pid)
-            if (entry and entry.get("done")) or pid in self._prefetch_active:
+            st = self._playlist_state.get(pid)
+            if (st is not None and st["done"]) or pid == self._prefetch_current:
                 return
             if priority:
                 self._prefetch_queue.clear()
                 self._prefetch_queue.append(pid)
-            elif not self._prefetch_queue and not self._prefetch_active:
+                self._prefetch_gen += 1  # o fill em curso vê a troca e para
+            elif not self._prefetch_queue and not self._prefetch_current:
                 self._prefetch_queue.append(pid)
             if self._prefetch_thread is None and self._prefetch_queue:
                 self._prefetch_abort.clear()
@@ -543,10 +548,11 @@ class Backend(GObject.Object):
                 self._prefetch_thread.start()
 
     def abort_prefetch(self):
-        """Abrir uma playlist manda: para a fila e o carregamento em curso."""
+        """Abrir uma playlist manda: para a fila e o prefetch em curso."""
         with self._prefetch_lock:
             self._prefetch_queue.clear()
-            self._prefetch_abort.set()
+            self._prefetch_gen += 1
+            self._prefetch_current = None
 
     def cancel_prefetch(self):
         """Saiu da aba Playlists: mata o carregamento e solta a memória."""
@@ -554,84 +560,101 @@ class Backend(GObject.Object):
             self._prefetch_gen += 1
             self._prefetch_queue.clear()
             self._prefetch_abort.set()
-            self._playlist_cache.clear()
-        with self._playlist_lock:
+            self._prefetch_current = None
             self._playlist_state.clear()
+            self._state_order.clear()
+        with self._playlist_lock:
+            self._playlist_locks.clear()
+
+    def _state(self, pid: str, *, create: bool = True):
+        """Estado em memória da playlist, com o teto LRU do cache de sessão."""
+        with self._prefetch_lock:
+            st = self._playlist_state.get(pid)
+            if st is None:
+                if not create:
+                    return None
+                st = {
+                    "offset": 0,
+                    "token": None,
+                    "pending": [],
+                    "total": 0,
+                    "started": False,
+                    "tracks": [],
+                    "done": False,
+                }
+                self._playlist_state[pid] = st
+            if pid in self._state_order:
+                self._state_order.remove(pid)
+            self._state_order.append(pid)
+            while len(self._state_order) > _MAX_PLAYLISTS:
+                antigo = self._state_order[0]
+                if antigo in self._prefetch_active:
+                    # não descarta a que está baixando agora
+                    self._state_order.append(self._state_order.pop(0))
+                    continue
+                self._state_order.pop(0)
+                self._playlist_state.pop(antigo, None)
+                with self._playlist_lock:
+                    self._playlist_locks.pop(antigo, None)
+            return st
 
     def _prefetch_worker(self):
         while True:
             with self._prefetch_lock:
                 if self._prefetch_abort.is_set() or not self._prefetch_queue:
                     self._prefetch_thread = None
+                    self._prefetch_current = None
                     return
                 pid = self._prefetch_queue.pop()
                 gen = self._prefetch_gen
+                self._prefetch_current = pid
                 self._prefetch_active.add(pid)
             try:
                 self._prefetch_fill(pid, gen)
             except Exception:
                 import traceback
+
                 traceback.print_exc()
             finally:
                 with self._prefetch_lock:
                     self._prefetch_active.discard(pid)
+                    if self._prefetch_current == pid:
+                        self._prefetch_current = None
 
     def _prefetch_fill(self, pid: str, gen: int):
-        """Percorre a cadeia de continuações gravando cada página no cache."""
-        with self._prefetch_lock:
-            entry = self._playlist_cache.get(pid)
-            tracks: list = list(entry["tracks"]) if entry else []
-            total = entry["total"] if entry else 0
-        offset = len(tracks)
+        """Percorre a cadeia de continuações até o fim do estado da playlist."""
         while True:
-            page = self._playlist_page_sync(pid, offset, 100, prefetch=True)
-            tracks.extend(page["tracks"])
-            offset += len(page["tracks"])
-            total = page["total"] or total
+            st = self._state(pid)
+            if st["done"]:
+                return
+            self._playlist_page_sync(pid, len(st["tracks"]), 100, prefetch=True)
             with self._prefetch_lock:
-                if self._prefetch_gen != gen:
+                if self._prefetch_gen != gen or self._prefetch_abort.is_set():
+                    # parcial fica: quem abrir a playlist continua daqui
                     return
-                if tracks:
-                    self._playlist_cache[pid] = {
-                        "tracks": list(tracks), "total": total, "done": False}
-            if self._prefetch_abort.is_set() or not page["has_more"] or not page["tracks"]:
-                break
+            if st["done"]:
+                return
             # respiro entre páginas: a UI (e o slide das abas) precisa de frames
             time.sleep(0.12)
-        if self._prefetch_abort.is_set():
-            return
-        with self._prefetch_lock:
-            if self._prefetch_gen != gen:
-                return
-            if tracks:
-                self._playlist_cache[pid] = {
-                    "tracks": list(tracks), "total": len(tracks), "done": True}
-            else:
-                # nada veio (auth vencida?): não marcar como cacheado
-                self._playlist_cache.pop(pid, None)
 
-    def _cache_page(self, pid: str, offset: int, limit: int):
-        """Fatia o cache em memória; espera o prefetch crescer se faltar faixa."""
+    def _cached_page(self, pid: str, offset: int, limit: int):
+        """Fatia o cache de sessão; espera o prefetch crescer se faltar faixa."""
         deadline = time.monotonic() + 25
         while True:
-            with self._prefetch_lock:
-                entry = self._playlist_cache.get(pid)
-                # abortado = ninguém vai crescer o cache: não espera
-                ativo = pid in self._prefetch_active and not self._prefetch_abort.is_set()
-            if entry is not None:
-                have = len(entry["tracks"])
-                done = entry["done"]
-                if done or have > offset or not ativo:
-                    if have <= offset and not done:
-                        return None  # cache parcial sem dono: cai na cadeia
-                    page = entry["tracks"][offset:offset + limit]
-                    # terminou: o total da API conta faixa indisponível
-                    total = have if done else (entry["total"] or have)
-                    has_more = (offset + len(page) < have) if done else True
+            st = self._state(pid, create=False)
+            # prefetch que ninguém vai continuar não se espera
+            ativo = pid == self._prefetch_current
+            if st is not None:
+                have = len(st["tracks"])
+                if st["done"] or have > offset or not ativo:
+                    if have <= offset and not st["done"]:
+                        return None  # parcial sem dono: cai na cadeia
+                    page = st["tracks"][offset : offset + limit]
+                    total = have if st["done"] else (st["total"] or have)
                     return {
                         "tracks": page,
                         "total": total,
-                        "has_more": has_more,
+                        "has_more": (not st["done"]) or offset + len(page) < have,
                     }
             elif not ativo:
                 return None
@@ -642,7 +665,7 @@ class Backend(GObject.Object):
     def _playlist_page_sync(self, pid: str, offset: int, limit: int,
                             *, prefetch: bool = False) -> dict:
         if not prefetch:
-            cached = self._cache_page(pid, offset, limit)
+            cached = self._cached_page(pid, offset, limit)
             if cached is not None:
                 return cached
         with self._playlist_lock:
@@ -651,72 +674,41 @@ class Backend(GObject.Object):
                 lock = threading.Lock()
                 self._playlist_locks[pid] = lock
         with lock:
-            st = self._playlist_state.get(pid)
-            if st is not None and offset < st["offset"]:
-                # já buscamos esse trecho (ex.: prefetch abortado no meio da
-                # página): devolve do buffer sem rebaixar nem cair no fallback
-                page = st["all"][offset:offset + limit]
-                has_more = (offset + len(page) < st["offset"]) or bool(
-                    st["pending"] or st["token"]
-                )
-                total = st["total"] or st["offset"]
-                if not has_more and st["all"]:
-                    total = len(st["all"])
-                return {
-                    "tracks": page,
-                    "total": total,
-                    "has_more": has_more,
-                }
-            if st is None or st["offset"] != offset:
-                st = {
-                    "offset": 0,
-                    "token": None,
-                    "pending": [],
-                    "total": 0,
-                    "started": False,
-                    "all": [],
-                }
-                self._playlist_state[pid] = st
-            # sem token guardado não tem como pular até offset sem baixar antes
-            if offset and not st["started"]:
+            st = self._state(pid)
+            have = len(st["tracks"])
+            if not st["started"] and offset > have:
+                # sem cadeia guardada não tem como pular até offset sem baixar
                 return self._playlist_page_fallback(pid, offset, limit)
-
-            yt = self._ensure_yt()
-            page: list[dict] = []
-            while len(page) < limit:
+            alvo = offset + limit
+            yt = None
+            while len(st["tracks"]) < alvo:
                 if st["pending"]:
-                    take = min(limit - len(page), len(st["pending"]))
-                    page.extend(st["pending"][:take])
-                    del st["pending"][:take]
+                    faltam = alvo - len(st["tracks"])
+                    lote = st["pending"][:faltam]
+                    del st["pending"][:faltam]
+                    st["tracks"].extend(_track_from_api(t) for t in lote)
                     continue
                 if st["started"] and not st["token"]:
                     break
+                if yt is None:
+                    yt = self._ensure_yt()
                 token = st["token"] if st["started"] else None
-                tracks, next_token, total = self._fetch_playlist_page(yt, pid, token)
+                items, next_token, total = self._fetch_playlist_page(yt, pid, token)
                 st["started"] = True
                 if total:
                     st["total"] = total
                 st["token"] = next_token
-                tracks = [t for t in tracks if t.get("videoId")]
-                if not tracks:
-                    if not next_token:
-                        break
-                    continue
-                st["pending"].extend(tracks)
-            st["offset"] += len(page)
-            total = st["total"] or st["offset"]
-            has_more = bool(st["pending"] or st["token"])
-            tracks_out = [_track_from_api(t) for t in page]
-            st["all"].extend(tracks_out)
-            if not prefetch and not has_more and st["all"]:
-                # playlist completa: a próxima abertura não vai na rede
-                with self._prefetch_lock:
-                    self._playlist_cache[pid] = {
-                        "tracks": list(st["all"]), "total": len(st["all"]), "done": True}
+                st["pending"] = [t for t in items if t.get("videoId")]
+                if not st["pending"] and not next_token:
+                    break
+            st["offset"] = len(st["tracks"])
+            st["done"] = not (st["pending"] or st["token"])
+            page = st["tracks"][offset:alvo]
+            total = len(st["tracks"]) if st["done"] else (st["total"] or st["offset"])
             return {
-                "tracks": tracks_out,
+                "tracks": page,
                 "total": total,
-                "has_more": has_more,
+                "has_more": (not st["done"]) or offset + len(page) < len(st["tracks"]),
             }
 
     def _playlist_page_fallback(self, pid: str, offset: int, limit: int) -> dict:

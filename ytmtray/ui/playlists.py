@@ -99,12 +99,13 @@ class PlaylistsMixin:
         self.playlist_stack = Gtk.Stack()
         self.playlist_stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
         self._pl_prefetch_timer = 0
+        self._pl_hover_timer = 0
 
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
-        self.playlist_filter = Gtk.SearchEntry()
-        self.playlist_filter.set_placeholder_text("Filtrar playlists…")
-        self.playlist_filter.connect("search-changed", lambda *_: self._render_playlists())
-        page.append(self.playlist_filter)
+        self.pl_list_filter = Gtk.SearchEntry()
+        self.pl_list_filter.set_placeholder_text("Filtrar playlists…")
+        self.pl_list_filter.connect("search-changed", lambda *_: self._render_playlists())
+        page.append(self.pl_list_filter)
         self.playlist_list = self._listbox()
         self.playlist_scroll = self._scrolled(self.playlist_list)
         self.playlist_scroll.get_vadjustment().connect(
@@ -122,10 +123,10 @@ class PlaylistsMixin:
         detail.append(self.pl_detail_header)
         # busca + filtros na mesma linha
         # busca dentro da playlist: filtra o que já está carregado, sem ir na API
-        self.pl_search = Gtk.SearchEntry()
-        self.pl_search.set_placeholder_text("Buscar na playlist…")
-        self.pl_search.set_hexpand(True)
-        self.pl_search.connect("search-changed", lambda *_: self._pl_filter_changed())
+        self.pl_track_filter = Gtk.SearchEntry()
+        self.pl_track_filter.set_placeholder_text("Buscar na playlist…")
+        self.pl_track_filter.set_hexpand(True)
+        self.pl_track_filter.connect("search-changed", lambda *_: self._pl_filter_changed())
         # sort da playlist: reordena a lista e o Tocar/Embaralhar segue essa ordem
         self.pl_sort = Gtk.DropDown.new_from_strings([label for _, label in _PL_SORTS])
         self.pl_sort.set_selected(0)
@@ -134,13 +135,13 @@ class PlaylistsMixin:
         self.pl_sort.connect("notify::selected", lambda *_: self._pl_sort_changed())
 
         sort_row = Gtk.Box(spacing=6)
-        sort_row.append(self.pl_search)
+        sort_row.append(self.pl_track_filter)
         # durante a busca o resto da playlist ainda pode estar chegando: o
         # spinner avisa que o resultado é parcial
-        self.pl_search_spin = Gtk.Spinner()
-        self.pl_search_spin.set_visible(False)
-        self.pl_search_spin.set_valign(Gtk.Align.CENTER)
-        sort_row.append(self.pl_search_spin)
+        self.pl_filter_spin = Gtk.Spinner()
+        self.pl_filter_spin.set_visible(False)
+        self.pl_filter_spin.set_valign(Gtk.Align.CENTER)
+        sort_row.append(self.pl_filter_spin)
         self.pl_desc_btn = Gtk.ToggleButton()
         self.pl_desc_btn.set_icon_name("view-sort-ascending-symbolic")
         self.pl_desc_btn.add_css_class("flat")
@@ -316,7 +317,7 @@ class PlaylistsMixin:
         self._pl_render_token = getattr(self, "_pl_render_token", 0) + 1
         self._clear(self.playlist_list)
         self._playlist_rows = []
-        query = _norm(self.playlist_filter.get_text().strip())
+        query = _norm(self.pl_list_filter.get_text().strip())
         items = [
             d for d in getattr(self, "_playlist_items", [])
             if not query or query in _norm(d.get("title", ""))
@@ -388,14 +389,26 @@ class PlaylistsMixin:
                 lambda b, p=pid, w=card.cover, t=token: self._pl_cover_ready(b, p, w, t),
             )
         row = wrap_row(card)
-        # hover: pré-carrega a playlist que o clique vai abrir (fura a fila)
+        # hover com debounce: só pré-carrega a playlist em que o mouse parou
         motion = Gtk.EventControllerMotion()
-        motion.connect(
-            "enter",
-            lambda *_, p=pid: self.backend.prefetch_playlist(p, priority=True),
-        )
+        motion.connect("enter", lambda *_, p=pid: self._pl_hover(p))
+        motion.connect("leave", lambda *_: self._pl_hover_cancel())
         row.add_controller(motion)
         return row
+
+    def _pl_hover(self, pid):
+        self._pl_hover_cancel()
+        self._pl_hover_timer = GLib.timeout_add(250, self._pl_hover_fire, pid)
+
+    def _pl_hover_cancel(self):
+        if self._pl_hover_timer:
+            GLib.source_remove(self._pl_hover_timer)
+            self._pl_hover_timer = 0
+
+    def _pl_hover_fire(self, pid):
+        self._pl_hover_timer = 0
+        self.backend.prefetch_playlist(pid, priority=True)
+        return False
 
     def _pl_shuffle(self, item):
         pid = item.get("id", "")
@@ -501,7 +514,7 @@ class PlaylistsMixin:
             self._pl_fetch_page()
 
     def _pl_filter_changed(self):
-        self._pl_query = self.pl_search.get_text()
+        self._pl_query = self.pl_track_filter.get_text()
         self._pl_rebuild()
         # busca/ordem valem sobre a playlist inteira: pede o resto de uma vez
         if self._pl_query and self._pl_has_more:
@@ -540,11 +553,11 @@ class PlaylistsMixin:
         n = len(self._pl_tracks)
         carregando = self._pl_page_loading or self._pl_has_more
         # busca com o resto ainda chegando: avisa que o resultado é parcial
-        self.pl_search_spin.set_visible(bool(carregando and self._pl_query))
+        self.pl_filter_spin.set_visible(bool(carregando and self._pl_query))
         if carregando and self._pl_query:
-            self.pl_search_spin.start()
+            self.pl_filter_spin.start()
         else:
-            self.pl_search_spin.stop()
+            self.pl_filter_spin.stop()
         if carregando:
             total = f" de {self._pl_total}" if self._pl_total else ""
             texto = "Buscando" if self._pl_query else "Carregando"

@@ -485,9 +485,9 @@ class PlaylistPageTest(unittest.TestCase):
         self.pages = _FakePlaylistPages()
         self.b._fetch_playlist_page = self.pages
 
-    def page(self, offset, limit):
+    def page(self, offset, limit, pid="P"):
         return _run_once(
-            lambda done: self.b.playlist_page("P", offset, limit, done)
+            lambda done: self.b.playlist_page(pid, offset, limit, done)
         )
 
     def test_pagina_incremental_sem_rebaixar(self):
@@ -521,34 +521,28 @@ class PlaylistPageTest(unittest.TestCase):
 
     def test_cancel_prefetch_solta_a_memoria(self):
         self.page(0, 100)
-        self.assertIn("P", self.b._playlist_cache)
+        self.assertIn("P", self.b._playlist_state)
 
         self.b.cancel_prefetch()
-        self.assertNotIn("P", self.b._playlist_cache)
+        self.assertNotIn("P", self.b._playlist_state)
         self.page(0, 1)
         self.assertEqual(len(self.pages.calls), 4)  # voltou para a rede
 
     def test_prefetch_baixa_a_playlist_inteira(self):
         self.b.prefetch_playlist("P")
         for _ in range(200):
-            if self.b._playlist_cache.get("P", {}).get("done"):
+            if self.b._playlist_state.get("P", {}).get("done"):
                 break
             time.sleep(0.01)
-        entry = self.b._playlist_cache.get("P") or {}
+        entry = self.b._playlist_state.get("P") or {}
         self.assertTrue(entry.get("done"))
         self.assertEqual(
             [t.video_id for t in entry["tracks"]], ["a", "b", "c", "d", "e"])
 
-    def test_abort_prefetch_no_meio_nao_cai_no_fallback(self):
-        # simula prefetch abortado no meio da 2ª página (st["offset"] avançou
-        # mas _playlist_cache só tinha a 1ª página)
-        p1 = self.b._playlist_page_sync("P", 0, 2, prefetch=True)
-        self.b._playlist_cache["P"] = {
-            "tracks": list(p1["tracks"]), "total": 5, "done": False}
-        self.b._playlist_page_sync("P", 2, 2, prefetch=True)
+    def test_abort_prefetch_no_meio_nao_rebaixa(self):
+        # prefetch baixa a 1ª página, aborta, e a UI continua da 2ª
+        self.b._playlist_page_sync("P", 0, 2, prefetch=True)
         self.b.abort_prefetch()
-
-        # fallback nunca pode ser chamado
         self.b._playlist_page_fallback = mock.Mock(
             side_effect=AssertionError("nao deveria cair no fallback"))
 
@@ -560,6 +554,27 @@ class PlaylistPageTest(unittest.TestCase):
         self.assertEqual([t.video_id for t in c["tracks"]], ["e"])
         self.assertFalse(c["has_more"])
         self.assertEqual(self.pages.calls, [None, "t1", "t2"])
+
+    def test_teto_de_tres_playlists_no_cache(self):
+        for pid in ("P1", "P2", "P3", "P4"):
+            self.page(0, 1, pid=pid)
+        self.assertEqual(sorted(self.b._playlist_state), ["P2", "P3", "P4"])
+        self.assertNotIn("P1", self.b._playlist_locks)
+
+    def test_hover_preempta_o_prefetch_em_curso(self):
+        self.b._playlist_page_sync("A", 0, 1, prefetch=True)
+        self.b._prefetch_current = "A"
+        gen = self.b._prefetch_gen
+        self.b.prefetch_playlist("B", priority=True)
+        self.assertEqual(self.b._prefetch_queue, ["B"])
+        self.assertEqual(self.b._prefetch_gen, gen + 1)
+
+    def test_prefetch_nao_rebaixa_playlist_pronta(self):
+        self.page(0, 100)
+        calls = len(self.pages.calls)
+        self.b.prefetch_playlist("P")
+        self.assertEqual(len(self.pages.calls), calls)
+        self.assertTrue(self.b._playlist_state["P"]["done"])
 
     def test_offset_menor_que_o_lote_nao_perde_faixas(self):
         first = self.page(0, 1)
@@ -676,19 +691,19 @@ class UiWidgetsTest(unittest.TestCase):
             self.assertEqual(popup.pl_detail_header.get_subtitle(), "250 músicas")
 
             # busca é local: filtra sem chamar a API de novo
-            popup.pl_search.set_text("Faixa 24")
+            popup.pl_track_filter.set_text("Faixa 24")
             popup._pl_filter_changed()
             self.assertEqual(offsets, [0, 100, 200])
             self.assertEqual(popup.pl_store.get_n_items(), 10)
             self.assertEqual(popup.pl_detail_header.get_subtitle(), "10 de 250")
 
-            popup.pl_search.set_text("zzz")
+            popup.pl_track_filter.set_text("zzz")
             popup._pl_filter_changed()
             self.assertEqual(popup.pl_store.get_n_items(), 0)
             self.assertEqual(popup.pl_detail_header.get_subtitle(), "Nada encontrado")
 
             # limpar a busca volta ao conjunto inteiro
-            popup.pl_search.set_text("")
+            popup.pl_track_filter.set_text("")
             popup._pl_filter_changed()
             self.assertEqual(popup.pl_store.get_n_items(), 250)
 
@@ -721,17 +736,42 @@ class UiWidgetsTest(unittest.TestCase):
             self.assertEqual(len(pend), 1)
 
             # busca numa faixa que ainda não chegou: precisa avisar
-            popup.pl_search.set_text("Faixa 24")
+            popup.pl_track_filter.set_text("Faixa 24")
             popup._pl_filter_changed()
             self.assertEqual(popup.pl_store.get_n_items(), 0)
             self.assertEqual(
                 popup.pl_detail_header.get_subtitle(), "Buscando… 100 de 250")
-            self.assertTrue(popup.pl_search_spin.get_visible())
+            self.assertTrue(popup.pl_filter_spin.get_visible())
 
             pend[0]({"tracks": tracks[100:], "total": 250, "has_more": False})
             self.assertEqual(
                 popup.pl_detail_header.get_subtitle(), "10 de 250")
-            self.assertFalse(popup.pl_search_spin.get_visible())
+            self.assertFalse(popup.pl_filter_spin.get_visible())
+
+    def test_hover_tem_debounce_e_so_o_ultimo_prefetca(self):
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gtk
+
+        if not Gtk.init_check():
+            self.skipTest("sem display gráfico")
+
+        from ytmtray.ui import Popup
+
+        b = Backend()
+        b.check_auth = lambda _cb: None
+        pedidos = []
+        b.prefetch_playlist = lambda pid, priority=False: pedidos.append(pid)
+
+        popup = Popup(None, b)
+        popup.set_expanded(True, tab="library", animate=False)
+        # mouse atravessando três linhas em menos de 250 ms
+        popup._pl_hover("P1")
+        popup._pl_hover("P2")
+        popup._pl_hover("P3")
+        _run_once(lambda done: GLib.timeout_add(400, lambda: (done(None), False)[-1]))
+        self.assertEqual(pedidos, ["P3"])
 
     def test_capa_mantem_tamanho_fixo_entre_abas(self):
         import gi

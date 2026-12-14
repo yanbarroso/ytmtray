@@ -77,6 +77,8 @@ class QueueMixin:
             self._empty(self.queue_list, "Fila vazia")
             return
 
+        # shortcut: um TrackRow por faixa; fila longa (milhares) custa caro.
+        # Trocar por ListView reciclado só se a fila deixar de ser curta.
         order = []
         if 0 <= current < len(queue):
             order.append(current)
