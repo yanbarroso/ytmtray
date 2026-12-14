@@ -19,7 +19,9 @@ const APP = 'dev.yan.ytmtray';
 const APP_PATH = '/dev/yan/ytmtray';
 const MAX_TITLE = 60;
 const POPUP_W = 360;
-const POPUP_GAP = 4;
+// base do painel + 6px: é o vão que o BoxPointer do shell deixa nos popups
+// (Yaru: -boxpointer-gap 4px + -arrow-rise do menu); 4px ficava 2px alto
+const POPUP_GAP = 6;
 
 const YtmIndicator = GObject.registerClass(
 class YtmIndicator extends PanelMenu.Button {
@@ -334,14 +336,16 @@ class YtmIndicator extends PanelMenu.Button {
         // antes do 1º buffer Wayland (0×0), move_frame é sobrescrito pelo Mutter
         if (rect.width <= 0 || rect.height <= 0)
             return false;
-        const [ix, iy] = this.get_transformed_position();
+        const [ix] = this.get_transformed_position();
         const mon = Main.layoutManager.primaryMonitor;
         const width = rect.width || POPUP_W;
         // alinha a borda esquerda do popup com o ícone; se passar, encosta na tela
         const x = Math.min(
             Math.max(mon.x + 4, Math.round(ix - 8)),
             mon.x + mon.width - width - 4);
-        const y = Math.max(mon.y, Math.round(iy + this.height + POPUP_GAP));
+        const y = Math.max(
+            mon.y,
+            Math.round(mon.y + Main.layoutManager.panelBox.height + POPUP_GAP));
         win.move_frame(true, x, y);
         actor.opacity = 255;
         return true;
