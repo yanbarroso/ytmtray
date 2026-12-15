@@ -11,7 +11,7 @@ decisões estruturais vão para [`docs/adr/`](./docs/adr/).
 |---|---|---|---|
 | 0 — Correções e base | R0–R3 | Fila/ordem, concorrência do backend, pool de threads, escrita atômica | R0–R3 feitos |
 | 1 — Consumo e UX | R4–R7, R10 (parte), R12 | Polling ocioso, detalhe único, shuffle com cache, capas na busca, BMS, limpezas | R4–R6, R10, R12 feitos; falta R7 |
-| 2 — Arquitetura | R8–R9 | Fatiar `Backend`, trocar mixins por componentes | R8 feito; falta R9 |
+| 2 — Arquitetura | R8–R9 | Fatiar `Backend`, trocar mixins por componentes | feito |
 | 3 — Ferramental | R11 | `pyproject.toml`, `ruff`, `pytest`, testes divididos | feito |
 
 Convenções: cada item termina com testes passando (`./.venv/bin/python -m unittest discover -s tests -q`)
@@ -313,7 +313,7 @@ estado; documentado aqui.
 
 ---
 
-### R9 — Componentes por aba em vez de mixins acoplados
+### R9 — Componentes por aba em vez de mixins acoplados (feito)
 
 **Onde:** `ytmtray/ui/popup.py` (herda 4 mixins), `player.py`, `search.py`,
 `queue.py`, `playlists.py`.
@@ -331,9 +331,10 @@ uns dos outros (`PlaylistsMixin` → `_track_menu_body`, `_play_loaded`;
 `Popup` compõe os widgets e conecta os callbacks; menu de faixa e
 `TrackRow` ficam em `widgets.py` (dependências compartilhadas explícitas).
 
-**Risco:** alto (quebra referências de atributos usadas em testes e em
-`mpris`/`tray`? checar). Fazer junto com R5 se o usuário topar o pacote maior;
-caso contrário adiar.
+**Risco:** alto, mas fatiado em 4 commits verdes (helpers+PlayerBar, API
+pública da biblioteca, SearchTab+QueueTab+Popup, PlaylistsTab). `mpris`/`tray`
+intactos (só usam backend + `show`/`hide`/`toggle`). `_refresh_playlists`
+(sem chamador) removido no caminho.
 
 ---
 
@@ -391,7 +392,7 @@ caso contrário adiar.
 1. **Rodada 1:** R1, R2, R3, R4, R6 — correções e ganhos rápidos, baixo risco. ✅
 2. **Rodada 2:** R5 (detalhe único) + R10. ✅
 3. **Rodada 3:** R8 (fatiar backend). ✅
-4. **Rodada 4:** R9 (componentes por aba) — o maior, fazer por último.
+4. **Rodada 4:** R9 (componentes por aba) — o maior, fazer por último. ✅
 5. **Rodada 5:** R7, R11 e itens que sobrarem. ✅ (R7 e R11 feitos junto da rodada 3)
 
 ## Backlog (fora do roadmap, pedido do usuário em 2026-12-15)

@@ -376,7 +376,7 @@ class ShuffleCacheTest(unittest.TestCase):
         tocadas = []
         popup._play_loaded = lambda tracks, shuffle=False: tocadas.append(
             ([t.title for t in tracks], shuffle))
-        popup._pl_shuffle({"id": "P", "title": "Grande"})
+        popup.tab("library").shuffle({"id": "P", "title": "Grande"})
         self.assertEqual(len(tocadas), 1)
         self.assertEqual(len(tocadas[0][0]), 5)
         self.assertTrue(tocadas[0][1])
@@ -397,5 +397,5 @@ class ShuffleCacheTest(unittest.TestCase):
         pedidos = []
         b.playlist_page = lambda pid, offset, limit, cb: pedidos.append((pid, offset, limit))
         popup = Popup(None, b)
-        popup._pl_shuffle({"id": "P", "title": "Grande"})
+        popup.tab("library").shuffle({"id": "P", "title": "Grande"})
         self.assertEqual(pedidos, [("P", 0, 100)])

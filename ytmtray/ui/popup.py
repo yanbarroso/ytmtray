@@ -11,9 +11,9 @@ from ..backend import CONFIG_DIR, Backend
 from ..storage import write_json_atomic
 from .common import CSS, POPUP_H, POPUP_W, STATE_FILE, TABS
 from .player import PlayerBar
-from .playlists import PlaylistsMixin
-from .queue import QueueMixin
-from .search import SearchMixin
+from .playlists import PlaylistsTab
+from .queue import QueueTab
+from .search import SearchTab
 
 # schema/settings do Blur my Shell (raiz e componente "applications")
 BMS_SCHEMA = "org.gnome.shell.extensions.blur-my-shell.applications"
@@ -46,25 +46,17 @@ def _power_saver_active() -> bool:
         return False
 
 
-class Popup(Gtk.Window, SearchMixin, QueueMixin, PlaylistsMixin):
+class Popup(Gtk.Window):
     def __init__(self, app, backend: Backend):
         super().__init__(application=app)
         self.backend = backend
         self._layer = None
         self._blur_on = None
-        self._search_timer = 0
-        self._results = None
-        self._shown = 18
-        self._filter = "songs"
-        self._query = ""
-        # estado da biblioteca (dono futuro: PlaylistsTab; ver R9)
-        self._playlists = []
-        self._playlists_loading = False
+        self._shown_tab = None
         self._applied_h = 0
         self._expanded = False
         self._last_tab = "search"
-        self._built = set()
-        self._auth = None
+        self._tabs = {}
         self._restored = False
         self._load_state()
 
@@ -110,11 +102,29 @@ class Popup(Gtk.Window, SearchMixin, QueueMixin, PlaylistsMixin):
         tabs.append(switcher)
         tabs.append(self.stack)
 
-        self._pages = {}
-        for key, title in (("search", "Buscar"), ("queue", "Fila"), ("library", "Playlists")):
-            page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
-            self.stack.add_titled(page, key, title)
-            self._pages[key] = page
+        self._tabs = {}
+        for key, title, widget in (
+            ("search", "Buscar", SearchTab(
+                self.backend,
+                on_play=lambda tracks, shuffle=False: self._play_loaded(tracks, shuffle),
+                on_error=self.player_bar.show_error,
+                on_open_tab=self._open_tab,
+                library=lambda: self._tabs["library"],
+            )),
+            ("queue", "Fila", QueueTab(
+                self.backend,
+                row_factory=lambda track, playing=False, **kw:
+                    self._tabs["search"].song_widget(track, playing, **kw),
+            )),
+            ("library", "Playlists", PlaylistsTab(
+                self.backend,
+                on_play=lambda tracks, shuffle=False: self._play_loaded(tracks, shuffle),
+                menu_builder=lambda track, pop:
+                    self._tabs["search"].track_menu_body(track, pop),
+            )),
+        ):
+            self.stack.add_titled(widget, key, title)
+            self._tabs[key] = widget
         self.stack.connect("notify::visible-child", lambda *_: self._on_tab_changed())
         self.revealer.set_child(tabs)
         body.append(self.revealer)
@@ -127,11 +137,11 @@ class Popup(Gtk.Window, SearchMixin, QueueMixin, PlaylistsMixin):
         self.connect("map", lambda *_: self._apply_blur_shell())
         self._setup_keys()
 
-        backend.connect("queue-changed", lambda *_: self._refresh_queue())
+        backend.connect("queue-changed", lambda *_: self.tab("queue").refresh())
         backend.connect("error", lambda _b, msg: self.player_bar.show_error(msg))
-        self._refresh_queue()
+        self.tab("queue").refresh()
         # valida o login antes de pedir playlists (falha cedo e explica)
-        backend.check_auth(self._show_auth)
+        backend.check_auth(self.tab("library").show_auth)
         # aplica estado/tamanho final ANTES do primeiro present() para não
         # redimensionar depois do map (o que fazia o Mutter recentralizar)
         self._restore_state()
@@ -139,6 +149,23 @@ class Popup(Gtk.Window, SearchMixin, QueueMixin, PlaylistsMixin):
         # o timer do player segue a visibilidade: parado com o popup fechado
         self.connect("notify::visible",
                      lambda *_: self.player_bar.set_ticking(self.get_visible()))
+
+    def tab(self, name):
+        """Devolve a aba (search, queue ou library), já construída no __init__."""
+        return self._tabs[name]
+
+    def _play_loaded(self, tracks, shuffle=False):
+        if not tracks:
+            self.player_bar.show_error("Nada para tocar")
+            return
+        queue_tab = self.tab("queue")
+        queue_tab.show_loading()
+        if not self._expanded:
+            self.set_expanded(True, tab="queue")
+        else:
+            self.stack.set_visible_child_name("queue")
+        self.backend.play_tracks(tracks, shuffle)
+        self._open_tab("queue")
 
     # ---------- construção ----------
 
@@ -150,10 +177,6 @@ class Popup(Gtk.Window, SearchMixin, QueueMixin, PlaylistsMixin):
             on_state_changed=self._save_state,
         )
         return self.player_bar
-
-    def _show_error(self, msg):
-        # search/playlists ainda chamam o atalho antigo; some quando virarem tabs
-        self.player_bar.show_error(msg)
 
     def _style_tabs(self, name):
         order = ["search", "queue", "library"]
@@ -212,27 +235,16 @@ class Popup(Gtk.Window, SearchMixin, QueueMixin, PlaylistsMixin):
         tabs_h = max(220, expanded_h - self._card_chrome() - 6)
         self.tabs_box.set_size_request(-1, tabs_h)
 
-    def _ensure_page(self, key):
-        if key in self._built:
-            return
-        builder = {
-            "search": self._build_search,
-            "queue": self._build_queue,
-            "library": self._build_playlists,
-        }[key]
-        self._pages[key].append(builder())
-        self._built.add(key)
-        if key == "queue":
-            self._refresh_queue()
-        elif key == "library":
-            self._apply_auth()
-
     def _on_tab_changed(self):
         name = self.stack.get_visible_child_name()
         if name not in TABS:
             return
+        if self._shown_tab == "library" and name != "library":
+            self.tab("library").on_hidden()
+        self._shown_tab = name
         self._last_tab = name
-        self._ensure_page(name)
+        if name == "library":
+            self.tab("library").on_shown()
         self._style_tabs(name)
         self._save_state()
 
@@ -242,7 +254,6 @@ class Popup(Gtk.Window, SearchMixin, QueueMixin, PlaylistsMixin):
         self._expanded = bool(on)
         # mini antes de medir: o topo encolhe junto com a expansão
         self.player_bar.set_expanded(on)
-        self._ensure_page(self._last_tab)
         if self.stack.get_visible_child_name() != self._last_tab:
             self.stack.set_visible_child_name(self._last_tab)
         self._style_tabs(self._last_tab)
@@ -264,11 +275,7 @@ class Popup(Gtk.Window, SearchMixin, QueueMixin, PlaylistsMixin):
             GLib.timeout_add(220, self._focus_search)
 
     def _focus_search(self):
-        if not hasattr(self, "search_entry"):
-            return False
-        self.search_entry.grab_focus()
-        n = len(self.search_entry.get_text())
-        self.search_entry.select_region(n, n)
+        self.tab("search").focus_entry()
         return False
 
     def toggle_expanded(self):

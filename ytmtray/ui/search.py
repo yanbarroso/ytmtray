@@ -21,8 +21,29 @@ from .widgets import (
 )
 
 
-class SearchMixin:
-    def _build_search(self):
+class SearchTab(Gtk.Box):
+    """Aba Buscar: busca com chips, resultados e detalhe artista/álbum/playlist.
+
+    Recebe o backend e quatro callbacks explícitos; todo o estado da busca
+    mora aqui. O detalhe de playlist é um PlaylistDetail próprio; artista e
+    álbum usam o detalhe simples com TrackRows (ver R9).
+    """
+
+    def __init__(self, backend, *, on_play, on_error, on_open_tab, library):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.backend = backend
+        self._on_play = on_play
+        self._on_error = on_error
+        self._on_open_tab = on_open_tab
+        self._library = library
+        self._search_timer = 0
+        self._results = None
+        self._shown = 18
+        self._filter = "songs"
+        self._query = ""
+        self._detail_tracks = []
+        self._detail_kind = ""
+        self._detail_id = ""
         self._search_covers = DiskCoverCache(
             os.path.join(GLib.get_user_cache_dir(), "ytmtray", "search-covers"),
             "sr-*.img",
@@ -79,8 +100,8 @@ class SearchMixin:
         self.search_detail = PlaylistDetail(
             self.backend,
             on_back=self._search_detail_back,
-            on_play=self._play_loaded,
-            menu_builder=self._track_menu_body,
+            on_play=on_play,
+            menu_builder=self.track_menu_body,
             is_active=lambda: (
                 self.search_stack.get_visible_child_name() == "detail"
                 and self.search_detail_pages.get_visible_child_name() == "playlist"
@@ -88,9 +109,14 @@ class SearchMixin:
         )
         self.search_detail_pages.add_named(self.search_detail, "playlist")
         self.search_stack.add_named(self.search_detail_pages, "detail")
-        self._detail_tracks = []
+        self.append(self.search_stack)
 
-        return self.search_stack
+    def focus_entry(self):
+        """Foca a busca (chamado ao abrir a aba com Ctrl+F)."""
+        self.search_entry.grab_focus()
+        n = len(self.search_entry.get_text())
+        self.search_entry.select_region(n, n)
+
     def _on_chip(self, key):
         chip = self.chips[key]
         if not chip.get_active():
@@ -153,7 +179,7 @@ class SearchMixin:
             for track in res[: self._shown]:
                 playing = bool(current and track.video_id == current.video_id)
                 self.search_list.append(wrap_row(
-                    self._song_widget(track, playing, cover=True)))
+                    self.song_widget(track, playing, cover=True)))
         elif kind == "artists":
             for title, cid, cover in res[: self._shown]:
                 self.search_list.append(wrap_row(self._collection_row(
@@ -161,7 +187,7 @@ class SearchMixin:
                     cid,
                     cover,
                     icon_name="avatar-default-symbolic",
-                    on_click=lambda t=title, c=cid: self._open_detail("artist", c, t),
+                    on_click=lambda t=title, c=cid: self.open_detail("artist", c, t),
                 )))
         elif kind == "albums":
             for title, bid, who, cover in res[: self._shown]:
@@ -171,7 +197,7 @@ class SearchMixin:
                     cover,
                     subtitle=who,
                     icon_name="media-optical-cd-audio-symbolic",
-                    on_click=lambda t=title, b=bid: self._open_detail("album", b, t),
+                    on_click=lambda t=title, b=bid: self.open_detail("album", b, t),
                 )))
         else:
             for title, pid, who, cover in res[: self._shown]:
@@ -181,7 +207,7 @@ class SearchMixin:
                     cover,
                     subtitle=who,
                     icon_name="playlist-symbolic",
-                    on_click=lambda t=title, p=pid: self._open_detail("playlist", p, t),
+                    on_click=lambda t=title, p=pid: self.open_detail("playlist", p, t),
                 )))
 
     def _collection_row(self, title, browse_id, cover_url, **kwargs):
@@ -206,9 +232,8 @@ class SearchMixin:
         if data and cover.set_bytes(data):
             self._search_covers.store(key, data)
 
-    def _open_detail(self, kind, browse_id, title):
-        self._ensure_page("search")
-        self.stack.set_visible_child_name("search")
+    def open_detail(self, kind, browse_id, title):
+        self._on_open_tab("search")
         self._detail_kind = kind
         self._detail_id = browse_id
         self.search_stack.set_visible_child_name("detail")
@@ -242,7 +267,7 @@ class SearchMixin:
         for i, track in enumerate(tracks):
             playing = bool(current and track.video_id == current.video_id)
             self.detail_list.append(wrap_row(
-                self._song_widget(
+                self.song_widget(
                     track,
                     playing,
                     on_play=lambda i=i: self.backend.set_queue(self._detail_tracks, i),
@@ -253,7 +278,7 @@ class SearchMixin:
     def _play_detail(self, shuffle):
         if self._detail_tracks:
             self.backend.play_tracks(self._detail_tracks, shuffle)
-            self.stack.set_visible_child_name("queue")
+            self._on_open_tab("queue")
 
     # ---------- menu do item ----------
 
@@ -272,7 +297,7 @@ class SearchMixin:
 
         def build(_pop):
             if _pop.get_child() is None:
-                _pop.set_child(self._track_menu_body(track, _pop))
+                _pop.set_child(self.track_menu_body(track, _pop))
 
         pop.connect("show", build)
         btn = Gtk.MenuButton()
@@ -282,7 +307,7 @@ class SearchMixin:
         btn.set_popover(pop)
         return btn
 
-    def _track_menu_body(self, track, pop):
+    def track_menu_body(self, track, pop):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         box.set_margin_top(4)
         box.set_margin_bottom(4)
@@ -294,18 +319,19 @@ class SearchMixin:
             "Adicionar à fila",
             lambda: (self.backend.enqueue(track), pop.popdown())))
 
-        if self._playlists:
+        library = self._library()
+        if library.playlists:
             sub = Gtk.Popover()
             sbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
             sbox.set_margin_top(4)
             sbox.set_margin_bottom(4)
-            for title, pid, _count in self._playlists:
+            for title, pid, _count in library.playlists:
                 sbox.append(self._menu_button(
                     title,
                     lambda p=pid: (
                         self.backend.add_to_playlist(
                             p, track.video_id,
-                            lambda ok: self._show_error(
+                            lambda ok: self._on_error(
                                 "Adicionado à playlist" if ok else "Falhou (login?)")),
                         sub.popdown(), pop.popdown())))
             sub.set_child(sbox)
@@ -317,8 +343,8 @@ class SearchMixin:
             more.set_popover(sub)
             box.append(more)
         else:
-            if self.backend.auth and not self._playlists_loading:
-                self._load_playlists()
+            if self.backend.auth and not library.playlists_loading:
+                library.ensure_loaded()
             text = (
                 "Adicionar à playlist (carregando…)"
                 if self.backend.auth
@@ -327,7 +353,7 @@ class SearchMixin:
             box.append(self._menu_button(
                 text,
                 lambda: (
-                    self._show_error(
+                    self._on_error(
                         "Playlists carregando…" if self.backend.auth
                         else "Sem login: refaça o browser.json"
                     ),
@@ -337,15 +363,15 @@ class SearchMixin:
         if track.artist_id:
             box.append(self._menu_button(
                 "Ir para o artista",
-                lambda: (self._open_detail("artist", track.artist_id, track.artist), pop.popdown())))
+                lambda: (self.open_detail("artist", track.artist_id, track.artist), pop.popdown())))
         if track.album_id:
             box.append(self._menu_button(
                 "Ir para o álbum",
-                lambda: (self._open_detail("album", track.album_id, track.album), pop.popdown())))
+                lambda: (self.open_detail("album", track.album_id, track.album), pop.popdown())))
 
         return box
 
-    def _song_widget(self, track, playing=False, on_play=None, actions=None,
+    def song_widget(self, track, playing=False, on_play=None, actions=None,
                      cover=False):
         """Constrói o componente único TrackRow com ações padrão e menu ⋯.
 
@@ -385,21 +411,5 @@ class SearchMixin:
     def _song_cover_ready(self, row, key, data):
         if data and row.set_cover_data(data):
             self._song_covers.store(key, data)
-
-    def _queue_loading(self):
-        """Garante a aba Fila construída antes de mexer nos widgets dela."""
-        self._ensure_page("queue")
-        show_loading(self.queue_list)
-        if not self._expanded:
-            self.set_expanded(True, tab="queue")
-        else:
-            self.stack.set_visible_child_name("queue")
-
-    def _play_loaded(self, tracks, shuffle=False):
-        if not tracks:
-            self._show_error("Nada para tocar")
-            return
-        self.backend.play_tracks(tracks, shuffle)
-        self._open_tab("queue")
 
     # ---------- fila ----------

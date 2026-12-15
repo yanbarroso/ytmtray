@@ -253,8 +253,8 @@ class QueueOrderTest(unittest.TestCase):
         # o Popup restaura shuffle/repeat do state.json real da máquina;
         # fixa para o teste não depender do ambiente
         b.set_shuffle(False)
-        popup._ensure_page("queue")
-        popup._refresh_queue()
+        popup.tab("queue")
+        popup.tab("queue").refresh()
 
         def titulos():
             out = []
@@ -270,7 +270,7 @@ class QueueOrderTest(unittest.TestCase):
                     c = c.get_next_sibling()
                 return None
 
-            r = popup.queue_list.get_first_child()
+            r = popup.tab("queue").queue_list.get_first_child()
             while r:
                 out.append(rotulo(r))
                 r = r.get_next_sibling()
@@ -280,7 +280,7 @@ class QueueOrderTest(unittest.TestCase):
         # ao mudar a ordem, a lista exibida acompanha a fila e "próxima"
         # continua sendo a linha logo abaixo da atual
         b.move(3, 0)
-        popup._refresh_queue()
+        popup.tab("queue").refresh()
         self.assertEqual(titulos(), ["t3", "t0", "t1", "t2"])
         prox = b._next_index(wrap=False)
         self.assertEqual(titulos()[b.index + 1], b.queue[prox].title)

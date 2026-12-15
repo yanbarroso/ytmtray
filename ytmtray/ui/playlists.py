@@ -33,9 +33,27 @@ def _pl_order(item):
     return 0 if item.get("liked") else 1
 
 
-class PlaylistsMixin:
-    def _build_playlists(self):
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+class PlaylistsTab(Gtk.Box):
+    """Aba Playlists: banner de login, lista cache-first e detalhe paginado.
+
+    Recebe o backend e três callbacks explícitos; todo o estado da aba
+    (lista, filtro, prefetch, login) mora aqui (ver R9).
+    """
+
+    def __init__(self, backend, *, on_play, menu_builder):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.backend = backend
+        self._on_play = on_play
+        self._menu_builder = menu_builder
+        # estado da biblioteca (era do Popup; ver R9b)
+        self.playlists = []
+        self.playlists_loading = False
+        self._playlist_items = []
+        self._auth = None
+        self._auth_notified = False
+        self._pl_render_token = 0
+        self._playlist_rows = []
+        self._reauth_proc = None
 
         # banner só aparece quando o login falha (nada de linha fixa "OK")
         self.auth_banner = Gtk.Box(spacing=6)
@@ -53,7 +71,7 @@ class PlaylistsMixin:
         self.auth_btn.connect("clicked", lambda *_: self._reauth())
         self.auth_banner.append(self.auth_btn)
         self.auth_banner.set_visible(False)
-        box.append(self.auth_banner)
+        self.append(self.auth_banner)
 
         self.playlist_stack = Gtk.Stack()
         self.playlist_stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
@@ -75,21 +93,26 @@ class PlaylistsMixin:
         self.detail = PlaylistDetail(
             self.backend,
             on_back=self._pl_back,
-            on_play=self._play_loaded,
-            menu_builder=self._track_menu_body,
+            on_play=self._on_play,
+            menu_builder=self._menu_builder,
             is_active=lambda: self.playlist_stack.get_visible_child_name() == "detail",
         )
         self.playlist_stack.add_named(self.detail, "detail")
 
-        box.append(self.playlist_stack)
+        self.append(self.playlist_stack)
 
+    def on_shown(self):
         # ao entrar na aba: cache na hora + refresh em segundo plano
-        self.stack.connect("notify::visible-child", lambda *_: self._on_lib_visible())
-        return box
+        if self.backend.auth:
+            self.ensure_loaded(force=True)
+
+    def on_hidden(self):
+        # saiu da aba: mata o prefetch e solta a memória das playlists
+        self.backend.cancel_prefetch()
 
     # ---------- login ----------
 
-    def _show_auth(self, result):
+    def show_auth(self, result):
         self._auth = result
         self.backend.auth = result[0]
         self._apply_auth()
@@ -99,7 +122,7 @@ class PlaylistsMixin:
             return
         ok, msg = self._auth
         if not ok:
-            if not getattr(self, "_auth_notified", False):
+            if not self._auth_notified:
                 self._auth_notified = True
                 app = self.get_application()
                 if app:
@@ -124,7 +147,7 @@ class PlaylistsMixin:
 
     def _reauth(self):
         """Roda o importador de cookies sem terminal e revalida o login."""
-        if getattr(self, "_reauth_proc", None):
+        if self._reauth_proc is not None:
             return
         self.auth_btn.set_sensitive(False)
         self.auth_btn.set_label("Verificando…")
@@ -186,7 +209,7 @@ class PlaylistsMixin:
         """Cache-first: renderiza o disco na hora e atualiza em segundo plano."""
         if not self.backend.auth or self.playlists_loading:
             return
-        items = getattr(self, "_playlist_items", [])
+        items = self._playlist_items
         if items and not force:
             self._render_playlists()
             return
@@ -202,7 +225,7 @@ class PlaylistsMixin:
     def _playlists_ready(self, items):
         self.playlists_loading = False
         # refresh vazio com lista já cheia cheira a falha de rede: mantém a antiga
-        if items or not getattr(self, "_playlist_items", []):
+        if items or not self._playlist_items:
             self._set_playlists(list(items))
 
     def _set_playlists(self, items):
@@ -218,12 +241,12 @@ class PlaylistsMixin:
     def _render_playlists(self):
         if not hasattr(self, "playlist_list"):
             return
-        self._pl_render_token = getattr(self, "_pl_render_token", 0) + 1
+        self._pl_render_token += 1
         clear_listbox(self.playlist_list)
         self._playlist_rows = []
         query = _norm(self.pl_list_filter.get_text().strip())
         items = [
-            d for d in getattr(self, "_playlist_items", [])
+            d for d in self._playlist_items
             if not query or query in _norm(d.get("title", ""))
         ]
         if not items:
@@ -272,7 +295,7 @@ class PlaylistsMixin:
             item.get("title", "?"),
             subtitle=subtitle,
             icon_name="playlist-symbolic",
-            on_click=lambda it=item: self._open_playlist_detail(it),
+            on_click=lambda it=item: self.open_playlist(it),
             on_shuffle=lambda it=item: self._pl_shuffle(it),
         )
         # disco antes da rede; só linhas renderizadas baixam capa
@@ -288,16 +311,16 @@ class PlaylistsMixin:
         row = wrap_row(card)
         # hover com debounce: só pré-carrega a playlist em que o mouse parou
         motion = Gtk.EventControllerMotion()
-        motion.connect("enter", lambda *_, p=pid: self._pl_hover(p))
-        motion.connect("leave", lambda *_: self._pl_hover_cancel())
+        motion.connect("enter", lambda *_, p=pid: self.hover(p))
+        motion.connect("leave", lambda *_: self._hover_cancel())
         row.add_controller(motion)
         return row
 
-    def _pl_hover(self, pid):
-        self._pl_hover_cancel()
+    def hover(self, pid):
+        self._hover_cancel()
         self._pl_hover_timer = GLib.timeout_add(250, self._pl_hover_fire, pid)
 
-    def _pl_hover_cancel(self):
+    def _hover_cancel(self):
         if self._pl_hover_timer:
             GLib.source_remove(self._pl_hover_timer)
             self._pl_hover_timer = 0
@@ -307,29 +330,29 @@ class PlaylistsMixin:
         self.backend.prefetch_playlist(pid, priority=True)
         return False
 
-    def _pl_shuffle(self, item):
+    def shuffle(self, item):
         pid = item.get("id", "")
-        detail = getattr(self, "detail", None)
+        detail = self.detail
         view = detail.view_if_open(pid) if detail is not None else None
         if view is not None:
-            self._play_loaded(view, True)
+            self._on_play(view, True)
             return
         # com a playlist inteira no cache de sessão (prefetch), embaralha tudo
         cached = self.backend.playlist_cached_tracks(pid)
         if cached:
-            self._play_loaded(cached, True)
+            self._on_play(cached, True)
             return
         # shortcut: sem cache, embaralha só as primeiras 100; upgrade se o
         # backend ganhar fila completa para playlists não carregadas
         self.backend.playlist_page(
             pid, 0, 100,
-            lambda res: self._play_loaded(res.get("tracks") or [], True),
+            lambda res: self._on_play(res.get("tracks") or [], True),
         )
 
     def _refresh_playlists(self):
         if not hasattr(self, "playlist_list") or not self.backend.auth:
             return
-        if not getattr(self, "_playlist_items", []):
+        if not self._playlist_items:
             show_loading(self.playlist_list)
         self.ensure_loaded(force=True)
 
@@ -344,7 +367,7 @@ class PlaylistsMixin:
 
     def _pl_cover_ready(self, data, pid, pic, token):
         # re-renderizou a lista enquanto baixava: descarta
-        if token != getattr(self, "_pl_render_token", 0) or not data:
+        if token != self._pl_render_token or not data:
             return
         if pic.set_bytes(data):
             self._pl_covers().store(f"pl-{pid}.img", data)
@@ -356,7 +379,7 @@ class PlaylistsMixin:
         self.playlist_stack.set_visible_child_name("list")
         self._pl_prefetch_visible()
 
-    def _open_playlist_detail(self, item):
+    def open_playlist(self, item):
         self.playlist_stack.set_visible_child_name("detail")
         self.detail.open(item)
 

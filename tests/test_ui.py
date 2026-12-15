@@ -43,12 +43,12 @@ class UiWidgetsTest(unittest.TestCase):
         with mock.patch.object(Backend, "playlist_page", fake_page):
             popup = Popup(None, b)
             popup.set_expanded(True, tab="library", animate=False)
-            popup._open_playlist_detail({"id": "PL1", "title": "Grande"})
-            popup.detail.sort.set_selected(1)          # Título
-            popup.detail.desc_btn.set_active(True)     # Decrescente
+            popup.tab("library").open_playlist({"id": "PL1", "title": "Grande"})
+            popup.tab("library").detail.sort.set_selected(1)          # Título
+            popup.tab("library").detail.desc_btn.set_active(True)     # Decrescente
             titles = [
-                popup.detail.store.get_item(i).track.title
-                for i in range(popup.detail.store.get_n_items())
+                popup.tab("library").detail.store.get_item(i).track.title
+                for i in range(popup.tab("library").detail.store.get_n_items())
             ]
 
         # sort precisa ordenar o conjunto inteiro numa única chamada ao backend
@@ -56,10 +56,10 @@ class UiWidgetsTest(unittest.TestCase):
         self.assertEqual(len(titles), 250)
         self.assertEqual(titles[0], "Faixa 249")
         self.assertEqual(titles[-1], "Faixa 000")
-        self.assertEqual(popup.detail.view[0].title, "Faixa 249")
+        self.assertEqual(popup.tab("library").detail.view[0].title, "Faixa 249")
         # terminou de carregar: não fica "N de total" (total da API conta faixas
         # indisponíveis, então o número final pode ser menor)
-        self.assertEqual(popup.detail.header.get_subtitle(), "250 músicas")
+        self.assertEqual(popup.tab("library").detail.header.get_subtitle(), "250 músicas")
 
     def test_detalhe_carrega_tudo_sozinho_e_filtra(self):
         import gi
@@ -90,28 +90,28 @@ class UiWidgetsTest(unittest.TestCase):
             popup = Popup(None, b)
             popup.set_expanded(True, tab="library", animate=False)
             # sem escolher ordenação: o detalhe carrega o resto sozinho
-            popup._open_playlist_detail({"id": "PL1", "title": "Grande"})
+            popup.tab("library").open_playlist({"id": "PL1", "title": "Grande"})
 
             self.assertEqual(offsets, [0, 100, 200])
-            self.assertEqual(popup.detail.store.get_n_items(), 250)
-            self.assertEqual(popup.detail.header.get_subtitle(), "250 músicas")
+            self.assertEqual(popup.tab("library").detail.store.get_n_items(), 250)
+            self.assertEqual(popup.tab("library").detail.header.get_subtitle(), "250 músicas")
 
             # busca é local: filtra sem chamar a API de novo
-            popup.detail.track_filter.set_text("Faixa 24")
-            popup.detail._filter_changed()
+            popup.tab("library").detail.track_filter.set_text("Faixa 24")
+            popup.tab("library").detail._filter_changed()
             self.assertEqual(offsets, [0, 100, 200])
-            self.assertEqual(popup.detail.store.get_n_items(), 10)
-            self.assertEqual(popup.detail.header.get_subtitle(), "10 de 250")
+            self.assertEqual(popup.tab("library").detail.store.get_n_items(), 10)
+            self.assertEqual(popup.tab("library").detail.header.get_subtitle(), "10 de 250")
 
-            popup.detail.track_filter.set_text("zzz")
-            popup.detail._filter_changed()
-            self.assertEqual(popup.detail.store.get_n_items(), 0)
-            self.assertEqual(popup.detail.header.get_subtitle(), "Nada encontrado")
+            popup.tab("library").detail.track_filter.set_text("zzz")
+            popup.tab("library").detail._filter_changed()
+            self.assertEqual(popup.tab("library").detail.store.get_n_items(), 0)
+            self.assertEqual(popup.tab("library").detail.header.get_subtitle(), "Nada encontrado")
 
             # limpar a busca volta ao conjunto inteiro
-            popup.detail.track_filter.set_text("")
-            popup.detail._filter_changed()
-            self.assertEqual(popup.detail.store.get_n_items(), 250)
+            popup.tab("library").detail.track_filter.set_text("")
+            popup.tab("library").detail._filter_changed()
+            self.assertEqual(popup.tab("library").detail.store.get_n_items(), 250)
 
     def test_playlist_da_busca_usa_o_mesmo_detalhe_reciclado(self):
         import gi
@@ -141,24 +141,24 @@ class UiWidgetsTest(unittest.TestCase):
         with mock.patch.object(Backend, "playlist_page", fake_page):
             popup = Popup(None, b)
             popup.set_expanded(True, tab="search", animate=False)
-            popup._open_detail("playlist", "PL9", "Da Busca")
+            popup.tab("search").open_detail("playlist", "PL9", "Da Busca")
 
             self.assertEqual(
-                popup.search_detail_pages.get_visible_child_name(), "playlist")
-            self.assertEqual(popup.search_detail.store.get_n_items(), 250)
+                popup.tab("search").search_detail_pages.get_visible_child_name(), "playlist")
+            self.assertEqual(popup.tab("search").search_detail.store.get_n_items(), 250)
             self.assertEqual(
-                popup.search_detail.header.get_subtitle(), "250 músicas")
+                popup.tab("search").search_detail.header.get_subtitle(), "250 músicas")
             self.assertEqual([p for p, _ in offsets], ["PL9"] * 3)
             # instância própria, separada da aba Playlists
-            popup._ensure_page("library")
-            self.assertIsNot(popup.search_detail, popup.detail)
+            popup.tab("library")
+            self.assertIsNot(popup.tab("search").search_detail, popup.tab("library").detail)
 
             # artista continua no caminho antigo (sem paginação)
             b.artist_tracks = lambda bid, cb: cb([Track("a", "t")])
-            popup._open_detail("artist", "C1", "Artista")
+            popup.tab("search").open_detail("artist", "C1", "Artista")
             self.assertEqual(
-                popup.search_detail_pages.get_visible_child_name(), "tracks")
-            self.assertEqual(len(popup._detail_tracks), 1)
+                popup.tab("search").search_detail_pages.get_visible_child_name(), "tracks")
+            self.assertEqual(len(popup.tab("search")._detail_tracks), 1)
 
     def test_resultados_da_busca_mostram_capa(self):
         import gi
@@ -180,19 +180,19 @@ class UiWidgetsTest(unittest.TestCase):
         b.fetch_bytes = lambda url, cb: cb(png)
         popup = Popup(None, b)
         popup.set_expanded(True, tab="search", animate=False)
-        popup._filter = "artists"
-        popup._query = "x"
-        popup._results = [("Artista", "UC123", "http://x/capa.jpg")]
-        popup._shown = 18
-        popup._render_results()
+        popup.tab("search")._filter = "artists"
+        popup.tab("search")._query = "x"
+        popup.tab("search")._results = [("Artista", "UC123", "http://x/capa.jpg")]
+        popup.tab("search")._shown = 18
+        popup.tab("search")._render_results()
 
-        row = popup.search_list.get_first_child().get_child()
+        row = popup.tab("search").search_list.get_first_child().get_child()
         self.assertIsNotNone(row.cover._raw_data)
 
         # sem cover: mantém o ícone genérico
-        popup._results = [("Outro", "UC456", "")]
-        popup._render_results()
-        row = popup.search_list.get_first_child().get_child()
+        popup.tab("search")._results = [("Outro", "UC456", "")]
+        popup.tab("search")._render_results()
+        row = popup.tab("search").search_list.get_first_child().get_child()
         self.assertIsNone(row.cover._raw_data)
 
     def test_musicas_da_busca_mostram_capa_e_fila_nao(self):
@@ -216,15 +216,15 @@ class UiWidgetsTest(unittest.TestCase):
         b.fetch_bytes = lambda url, cb: cb(png)
         popup = Popup(None, b)
         popup.set_expanded(True, tab="search", animate=False)
-        popup._filter = "songs"
-        popup._query = "x"
+        popup.tab("search")._filter = "songs"
+        popup.tab("search")._query = "x"
         tracks = [
             Track("v1", "Faixa", "Art", duration=180, thumbnail="http://x/capa.jpg"),
             Track("v2", "Sem capa", "Art", duration=180),
         ]
-        popup._results = tracks
-        popup._shown = 18
-        popup._render_results()
+        popup.tab("search")._results = tracks
+        popup.tab("search")._shown = 18
+        popup.tab("search")._render_results()
 
         def capa_da_linha(row):
             out = []
@@ -241,19 +241,19 @@ class UiWidgetsTest(unittest.TestCase):
             walk(row)
             return out[0] if out else None
 
-        capa = capa_da_linha(popup.search_list.get_first_child().get_child())
+        capa = capa_da_linha(popup.tab("search").search_list.get_first_child().get_child())
         self.assertIsNotNone(capa)
         self.assertIsNotNone(capa._raw_data)
         sem_capa = capa_da_linha(
-            popup.search_list.get_first_child().get_next_sibling().get_child())
+            popup.tab("search").search_list.get_first_child().get_next_sibling().get_child())
         self.assertTrue(sem_capa is None or sem_capa._raw_data is None)
 
         # fila continua só texto (densidade + custo do rebuild integral)
         b.queue = list(tracks)
         b.index = 0
-        popup._ensure_page("queue")
-        popup._refresh_queue()
-        fila = popup.queue_list.get_first_child().get_child()
+        popup.tab("queue")
+        popup.tab("queue").refresh()
+        fila = popup.tab("queue").queue_list.get_first_child().get_child()
         self.assertIsNone(capa_da_linha(fila))
 
     def test_busca_avisa_enquanto_o_resto_carrega(self):
@@ -281,21 +281,21 @@ class UiWidgetsTest(unittest.TestCase):
         with mock.patch.object(Backend, "playlist_page", fake_page):
             popup = Popup(None, b)
             popup.set_expanded(True, tab="library", animate=False)
-            popup._open_playlist_detail({"id": "PL1", "title": "Grande"})
+            popup.tab("library").open_playlist({"id": "PL1", "title": "Grande"})
             self.assertEqual(len(pend), 1)
 
             # busca numa faixa que ainda não chegou: precisa avisar
-            popup.detail.track_filter.set_text("Faixa 24")
-            popup.detail._filter_changed()
-            self.assertEqual(popup.detail.store.get_n_items(), 0)
+            popup.tab("library").detail.track_filter.set_text("Faixa 24")
+            popup.tab("library").detail._filter_changed()
+            self.assertEqual(popup.tab("library").detail.store.get_n_items(), 0)
             self.assertEqual(
-                popup.detail.header.get_subtitle(), "Buscando… 100 de 250")
-            self.assertTrue(popup.detail.filter_spin.get_visible())
+                popup.tab("library").detail.header.get_subtitle(), "Buscando… 100 de 250")
+            self.assertTrue(popup.tab("library").detail.filter_spin.get_visible())
 
             pend[0]({"tracks": tracks[100:], "total": 250, "has_more": False})
             self.assertEqual(
-                popup.detail.header.get_subtitle(), "10 de 250")
-            self.assertFalse(popup.detail.filter_spin.get_visible())
+                popup.tab("library").detail.header.get_subtitle(), "10 de 250")
+            self.assertFalse(popup.tab("library").detail.filter_spin.get_visible())
 
     def test_hover_tem_debounce_e_so_o_ultimo_prefetca(self):
         import gi
@@ -316,9 +316,9 @@ class UiWidgetsTest(unittest.TestCase):
         popup = Popup(None, b)
         popup.set_expanded(True, tab="library", animate=False)
         # mouse atravessando três linhas em menos de 250 ms
-        popup._pl_hover("P1")
-        popup._pl_hover("P2")
-        popup._pl_hover("P3")
+        popup.tab("library").hover("P1")
+        popup.tab("library").hover("P2")
+        popup.tab("library").hover("P3")
         _run_once(lambda done: GLib.timeout_add(400, lambda: (done(None), False)[-1]))
         self.assertEqual(pedidos, ["P3"])
 

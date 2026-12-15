@@ -4,12 +4,28 @@ from __future__ import annotations
 
 from gi.repository import Gdk, GObject, Gtk
 
-from .widgets import clear_listbox, make_listbox, make_scrolled, show_empty, wrap_row
+from .widgets import (
+    clear_listbox,
+    make_listbox,
+    make_scrolled,
+    show_empty,
+    show_loading,
+    wrap_row,
+)
 
 
-class QueueMixin:
-    def _build_queue(self):
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+class QueueTab(Gtk.Box):
+    """Aba Fila: ordem real da fila, drag and drop e ações por linha.
+
+    As linhas vêm de fora via ``row_factory`` (o SearchTab sabe montar
+    TrackRow com menu ⋯); o resto é estado interno (ver R9).
+    """
+
+    def __init__(self, backend, *, row_factory):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.backend = backend
+        self._row_factory = row_factory
+        self._queue_map = {}
 
         top = Gtk.Box(spacing=6)
         info = Gtk.Label(label="Fila vazia")
@@ -24,7 +40,7 @@ class QueueMixin:
         clear.add_css_class("caption")
         clear.connect("clicked", lambda *_: self.backend.clear_queue())
         top.append(clear)
-        box.append(top)
+        self.append(top)
 
         self.queue_list = make_listbox()
         target = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
@@ -39,8 +55,7 @@ class QueueMixin:
         fade.set_valign(Gtk.Align.END)
         fade.set_can_target(False)
         overlay.add_overlay(fade)
-        box.append(overlay)
-        return box
+        self.append(overlay)
 
     def _make_draggable(self, row, index):
         src = Gtk.DragSource.new()
@@ -61,11 +76,10 @@ class QueueMixin:
         # a lista é exibida na ordem real da fila: posição == índice
         dst = row.get_index()
         self.backend.move(src, dst)
-        self._refresh_queue()
+        self.refresh()
         return True
-    def _refresh_queue(self):
-        if not hasattr(self, "queue_list"):
-            return
+    def refresh(self):
+        """Re-renderiza a lista na ordem real da fila."""
         clear_listbox(self.queue_list)
         queue = self.backend.queue
         current = self.backend.current_index
@@ -90,7 +104,7 @@ class QueueMixin:
                 ("go-down-symbolic", "Descer", lambda i=i: self.backend.move(i, i + 1)),
                 ("user-trash-symbolic", "Remover", lambda i=i: self.backend.remove(i)),
             ]
-            widget = self._song_widget(
+            widget = self._row_factory(
                 track,
                 playing=(i == current),
                 on_play=lambda i=i: self.backend.set_queue(self.backend.queue, i),
@@ -106,4 +120,7 @@ class QueueMixin:
         dur = f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
         self.queue_footer.set_text(f"{len(queue)} faixas · {dur}")
 
-    # ---------- playlists ----------
+    def show_loading(self):
+        """Spinner enquanto a fila nova chega (tocar algo)."""
+        clear_listbox(self.queue_list)
+        show_loading(self.queue_list)
