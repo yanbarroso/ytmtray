@@ -437,13 +437,20 @@ class Backend(GObject.Object):
             ][:24]
 
         def apply(tracks):
-            # o usuário pode ter trocado de faixa enquanto resolvia
-            if not self.queue or self.queue[0].video_id != track.video_id:
+            # enquanto a rádio resolvia o usuário pode ter trocado de faixa ou
+            # mudado a fila: só anexa as sugestões novas, sem substituir a
+            # lista nem mexer no índice
+            if not self.queue or self.index != 0:
                 return
-            self.queue = [track] + tracks
-            self.index = 0
+            if self.queue[0].video_id != track.video_id:
+                return
+            conhecidos = {t.video_id for t in self.queue}
+            novas = [t for t in tracks if t.video_id not in conhecidos]
+            if not novas:
+                return
+            self.queue.extend(novas)
             self.emit("queue-changed")
-            self.prefetch(self.queue[1:3])
+            self.prefetch(self.queue[self.index + 1 : self.index + 3])
 
         self._async(work, done=apply)
 

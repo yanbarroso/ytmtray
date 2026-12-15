@@ -813,6 +813,93 @@ class UiWidgetsTest(unittest.TestCase):
         self.assertEqual(popup.cover.measure(Gtk.Orientation.VERTICAL, -1).natural, 64)
 
 
+class QueueOrderTest(unittest.TestCase):
+    def test_play_radio_anexa_sem_apagar_mudancas_da_fila(self):
+        import threading
+
+        b = Backend()
+        b._play_index = lambda i: None
+        started = threading.Event()
+        release = threading.Event()
+
+        class _YT:
+            def get_watch_playlist(self, **_kw):
+                started.set()
+                release.wait(timeout=2)
+                return {"tracks": [
+                    {"videoId": "r1", "title": "r1"},
+                    {"videoId": "r2", "title": "r2"},
+                ]}
+
+        b._ensure_yt = lambda: _YT()
+        b.play_radio(Track("v0", "t0"))
+        self.assertTrue(started.wait(timeout=1))
+        # o usuário mexe na fila antes de a rádio chegar
+        b.enqueue(Track("x", "x"))
+        release.set()
+        loop = GLib.MainLoop()
+
+        def esperar():
+            if len(b.queue) >= 3:
+                loop.quit()
+                return False
+            return True
+
+        GLib.timeout_add(20, esperar)
+        GLib.timeout_add_seconds(2, lambda: (loop.quit(), False)[-1])
+        loop.run()
+        self.assertEqual([t.title for t in b.queue], ["t0", "x", "r1", "r2"])
+
+    def test_lista_da_fila_segue_a_ordem_real(self):
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gtk
+
+        if not Gtk.init_check():
+            self.skipTest("sem display gráfico")
+
+        from ytmtray.ui import Popup
+
+        b = Backend()
+        b.check_auth = lambda _cb: None
+        b._play_index = lambda i: None
+        b.queue = [Track(f"v{i}", f"t{i}") for i in range(4)]
+        b.index = 1
+        popup = Popup(None, b)
+        popup._ensure_page("queue")
+        popup._refresh_queue()
+
+        def titulos():
+            out = []
+
+            def rotulo(w):
+                if isinstance(w, Gtk.Label):
+                    return w.get_text()
+                c = w.get_first_child()
+                while c:
+                    t = rotulo(c)
+                    if t:
+                        return t
+                    c = c.get_next_sibling()
+                return None
+
+            r = popup.queue_list.get_first_child()
+            while r:
+                out.append(rotulo(r))
+                r = r.get_next_sibling()
+            return out
+
+        self.assertEqual(titulos(), ["t0", "t1", "t2", "t3"])
+        # ao mudar a ordem, a lista exibida acompanha a fila e "próxima"
+        # continua sendo a linha logo abaixo da atual
+        b.move(3, 0)
+        popup._refresh_queue()
+        self.assertEqual(titulos(), ["t3", "t0", "t1", "t2"])
+        prox = b._next_index(wrap=False)
+        self.assertEqual(titulos()[b.index + 1], b.queue[prox].title)
+
+
 class BlurFallbackTest(unittest.TestCase):
     """O popup fica opaco quando o Blur my Shell pausa o blur no modo economia."""
 

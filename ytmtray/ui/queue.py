@@ -58,9 +58,8 @@ class QueueMixin:
         row = self.queue_list.get_row_at_y(int(y))
         if row is None:
             return False
-        dst = self._queue_map.get(row.get_index())
-        if dst is None:
-            return False
+        # a lista é exibida na ordem real da fila: posição == índice
+        dst = row.get_index()
         self.backend.move(src, dst)
         self._refresh_queue()
         return True
@@ -71,7 +70,6 @@ class QueueMixin:
         queue = self.backend.queue
         current = self.backend.current_index
         if not queue:
-            self._queue_map = {}
             if hasattr(self, "queue_footer"):
                 self.queue_footer.set_text("Fila vazia")
             self._empty(self.queue_list, "Fila vazia")
@@ -79,15 +77,9 @@ class QueueMixin:
 
         # shortcut: um TrackRow por faixa; fila longa (milhares) custa caro.
         # Trocar por ListView reciclado só se a fila deixar de ser curta.
-        order = []
-        if 0 <= current < len(queue):
-            order.append(current)
-        order += [i for i in range(len(queue)) if i != current]
-        self._queue_map = {}
-
-        for pos, i in enumerate(order):
-            track = queue[i]
-            self._queue_map[pos] = i
+        # Exibe na ordem real da fila (atual só destacada, não fixada no topo):
+        # é a ordem que "próxima" e o arrastar seguem.
+        for i, track in enumerate(queue):
             actions = [
                 (
                     "media-skip-forward-symbolic",
