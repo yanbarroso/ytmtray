@@ -1,0 +1,117 @@
+"""Resolução de URLs de áudio via yt-dlp em subprocesso (ver R8).
+
+Importar yt_dlp no processo custa ~80 MB de RSS; o binário externo resolve
+isso. Deduplicação por video_id (`_inflight`) e cache com TTL completam.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+import threading
+import time
+
+
+def _ytdlp_path() -> str:
+    """yt-dlp do venv (com plugin de PO token) ou o do PATH."""
+    candidate = os.path.join(os.path.dirname(sys.executable), "yt-dlp")
+    return candidate if os.path.exists(candidate) else "yt-dlp"
+
+
+class StreamResolver:
+    """Cache TTL + singleflight de URLs de stream (thread-safe)."""
+
+    _STREAM_TTL = 5 * 3600  # URLs do googlevideo expiram (~6 h)
+    _STREAM_MAX = 300
+
+    def __init__(self, *, on_error=None, pool=None):
+        # video_id -> (url, user-agent, timestamp)
+        self._streams: dict[str, tuple[str, str, float]] = {}
+        self._inflight: dict[str, threading.Event] = {}
+        self._inflight_lock = threading.Lock()
+        self._on_error = on_error
+        self._pool = pool
+
+    def _fail(self, message: str):
+        if self._on_error is not None:
+            self._on_error(message)
+
+    def resolve(self, track) -> tuple[str, str] | None:
+        """Resolve em subprocesso: importar yt_dlp no processo custa ~80 MB."""
+        try:
+            proc = subprocess.run(
+                [
+                    _ytdlp_path(), "-j", "--no-warnings", "--no-playlist",
+                    "-f", "bestaudio/best", track.url,
+                ],
+                capture_output=True,
+                text=True,
+                timeout=45,
+            )
+            if proc.returncode != 0 or not proc.stdout:
+                raise RuntimeError((proc.stderr or "yt-dlp falhou")[:120])
+            info = json.loads(proc.stdout)
+            headers = info.get("http_headers") or {}
+            return info["url"], headers.get("User-Agent", "")
+        except Exception as exc:
+            self._fail(f"resolve: {type(exc).__name__}")
+            return None
+
+    def store(self, video_id: str, result):
+        self._streams[video_id] = (result[0], result[1], time.time())
+        if len(self._streams) > self._STREAM_MAX:
+            oldest = sorted(self._streams, key=lambda k: self._streams[k][2])
+            for key in oldest[: len(self._streams) - self._STREAM_MAX]:
+                self._streams.pop(key, None)
+
+    def cached(self, video_id: str):
+        item = self._streams.get(video_id)
+        if not item:
+            return None
+        if time.time() - item[2] > self._STREAM_TTL:
+            self._streams.pop(video_id, None)
+            return None
+        return item[0], item[1]
+
+    def resolve_cached(self, track) -> tuple[str, str] | None:
+        """Resolve com deduplicação: se já houver prefetch em curso, aguarda."""
+        cached = self.cached(track.video_id)
+        if cached:
+            return cached
+        with self._inflight_lock:
+            cached = self.cached(track.video_id)
+            if cached:
+                return cached
+            ev = self._inflight.get(track.video_id)
+            if ev is None:
+                ev = threading.Event()
+                self._inflight[track.video_id] = ev
+                owner = True
+            else:
+                owner = False
+        if not owner:
+            ev.wait(timeout=45)
+            return self.cached(track.video_id)
+        try:
+            result = self.resolve(track)
+            if result:
+                self.store(track.video_id, result)
+            return result
+        finally:
+            with self._inflight_lock:
+                self._inflight.pop(track.video_id, None)
+            ev.set()
+
+    def prefetch(self, tracks):
+        """Resolve URLs em background para tocar sem espera."""
+        if self._pool is None:
+            return
+        for track in tracks:
+            if not track or self.cached(track.video_id):
+                continue
+            with self._inflight_lock:
+                if track.video_id in self._inflight:
+                    continue
+            self._pool.submit(self.resolve_cached, track)

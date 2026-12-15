@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import json
 import os
-import sys
 import threading
 import time
 import urllib.request
@@ -18,6 +17,7 @@ from dataclasses import dataclass
 from gi.repository import GLib, GObject
 
 from .core.mixer import StreamVolume
+from .core.streams import StreamResolver, _ytdlp_path
 from .storage import write_json_atomic
 
 CONFIG_DIR = os.path.expanduser(
@@ -28,12 +28,6 @@ CACHE_DIR = os.path.expanduser(os.environ.get("YTMTRAY_CACHE", "~/.cache/ytmtray
 PLAYLISTS_CACHE = os.path.join(CACHE_DIR, "playlists.json")
 # teto do cache de sessão de playlists (ver GLOSSARY.md e docs/adr/0001)
 _MAX_PLAYLISTS = 3
-
-
-def _ytdlp_path() -> str:
-    """yt-dlp do venv (com plugin de PO token) ou o do PATH."""
-    candidate = os.path.join(os.path.dirname(sys.executable), "yt-dlp")
-    return candidate if os.path.exists(candidate) else "yt-dlp"
 
 
 class _LockedYT:
@@ -162,10 +156,12 @@ class Backend(GObject.Object):
         self.mpris_hook = None
         self._mixer = StreamVolume(70)
         self._mixer.start()
-        # video_id -> (url, user-agent, timestamp); URLs do YouTube expiram
-        self._streams: dict[str, tuple[str, str, float]] = {}
-        self._inflight: dict[str, threading.Event] = {}
-        self._inflight_lock = threading.Lock()
+        # resolução de streams (yt-dlp): estado mora no colaborador; aqui só
+        # delegação para manter a API que a UI e os testes usam
+        self.streams = StreamResolver(
+            on_error=lambda msg: GLib.idle_add(self.emit, "error", msg),
+            pool=self._io_pool,
+        )
         self._generation = 0
         self.repeat = "off"
         self.shuffle = False
@@ -1136,88 +1132,31 @@ class Backend(GObject.Object):
                 self.mpris_hook("seek", int(max(0.0, seconds) * 1_000_000))
 
     # ---------- resolução de stream (yt-dlp) em background ----------
+    # Estado e lógica moram em ytmtray.core.streams; aqui só delegação para
+    # manter a API que a UI e os testes usam.
+
+    _STREAM_TTL = StreamResolver._STREAM_TTL
+    _STREAM_MAX = StreamResolver._STREAM_MAX
+
+    @property
+    def _streams(self):
+        return self.streams._streams
 
     def _resolve(self, track: Track) -> tuple[str, str] | None:
-        """Resolve em subprocesso: importar yt_dlp no processo custa ~80 MB."""
-        import json
-        import subprocess
-
-        try:
-            proc = subprocess.run(
-                [
-                    _ytdlp_path(), "-j", "--no-warnings", "--no-playlist",
-                    "-f", "bestaudio/best", track.url,
-                ],
-                capture_output=True,
-                text=True,
-                timeout=45,
-            )
-            if proc.returncode != 0 or not proc.stdout:
-                raise RuntimeError((proc.stderr or "yt-dlp falhou")[:120])
-            info = json.loads(proc.stdout)
-            headers = info.get("http_headers") or {}
-            return info["url"], headers.get("User-Agent", "")
-        except Exception as exc:
-            GLib.idle_add(self.emit, "error", f"resolve: {type(exc).__name__}")
-            return None
-
-    _STREAM_TTL = 5 * 3600  # URLs do googlevideo expiram (~6 h)
-    _STREAM_MAX = 300
+        return self.streams.resolve(track)
 
     def _store_stream(self, video_id: str, result):
-        self._streams[video_id] = (result[0], result[1], time.time())
-        if len(self._streams) > self._STREAM_MAX:
-            oldest = sorted(self._streams, key=lambda k: self._streams[k][2])
-            for key in oldest[: len(self._streams) - self._STREAM_MAX]:
-                self._streams.pop(key, None)
+        self.streams.store(video_id, result)
 
     def _cached_stream(self, video_id: str):
-        item = self._streams.get(video_id)
-        if not item:
-            return None
-        if time.time() - item[2] > self._STREAM_TTL:
-            self._streams.pop(video_id, None)
-            return None
-        return item[0], item[1]
+        return self.streams.cached(video_id)
 
     def _resolve_cached(self, track: Track) -> tuple[str, str] | None:
-        """Resolve com deduplicação: se já houver prefetch em curso, aguarda."""
-        cached = self._cached_stream(track.video_id)
-        if cached:
-            return cached
-        with self._inflight_lock:
-            cached = self._cached_stream(track.video_id)
-            if cached:
-                return cached
-            ev = self._inflight.get(track.video_id)
-            if ev is None:
-                ev = threading.Event()
-                self._inflight[track.video_id] = ev
-                owner = True
-            else:
-                owner = False
-        if not owner:
-            ev.wait(timeout=45)
-            return self._cached_stream(track.video_id)
-        try:
-            result = self._resolve(track)
-            if result:
-                self._store_stream(track.video_id, result)
-            return result
-        finally:
-            with self._inflight_lock:
-                self._inflight.pop(track.video_id, None)
-            ev.set()
+        return self.streams.resolve_cached(track)
 
     def prefetch(self, tracks):
         """Resolve URLs em background para tocar sem espera."""
-        for track in tracks:
-            if not track or self._cached_stream(track.video_id):
-                continue
-            with self._inflight_lock:
-                if track.video_id in self._inflight:
-                    continue
-            self._io_pool.submit(self._resolve_cached, track)
+        self.streams.prefetch(tracks)
 
     def _play_index(self, index: int):
         if not (0 <= index < len(self.queue)):

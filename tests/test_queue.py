@@ -175,7 +175,8 @@ class QueueLogicTest(unittest.TestCase):
             release.wait(timeout=2)
             return (f"http://stream/{track.video_id}", "ua")
 
-        b._resolve = fake_resolve
+        # o resolve agora mora no colaborador: o fake entra na nova costura
+        b.streams.resolve = fake_resolve
         b._start_stream = lambda stream, track: None
 
         # prefetch começa a resolver v2
