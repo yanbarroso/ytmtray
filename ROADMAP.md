@@ -397,22 +397,18 @@ intactos (só usam backend + `show`/`hide`/`toggle`). `_refresh_playlists`
 
 ## Backlog (fora do roadmap, pedido do usuário em 2026-12-15)
 
-### R13 — Embaralhar inteligente (smart shuffle)
+### R13 — Embaralhar inteligente (smart shuffle) (feito)
 
 Copiar os players grandes: aleatoriedade que não é aleatória — faixas da fila
 que ainda não tocaram têm prioridade sobre as já tocadas.
 
-**Desenho (a validar antes de implementar):**
-- Histórico por fila: `set` de `video_id`s já iniciados na geração atual da fila;
-  zera em `set_queue`/`play_radio`/`clear_queue` (fila nova = histórico novo).
-- `_next_index` com shuffle: sorteia só entre os ainda não tocados; quando todos
-  já tocaram, reseta e sorteia de novo (ciclo "ouvir tudo antes de repetir").
-- Marcar como tocado no `_play_index` (faixa que começou de verdade); decidir
-  com o usuário se pular manualmente conta como "ouvida".
-- `repeat one` continua repetindo a atual; `repeat all` + shuffle respeita o ciclo.
-- Só sessão, sem disco.
-- Teste: avançar N vezes com shuffle numa fila de N e conferir que ninguém
-  repetiu antes de esgotar.
+**Implementação:** `Backend._played: set[str]` com os `video_id`s já iniciados
+na geração atual da fila; zera em `set_queue`/`play_now`/`play_radio`/
+`clear_queue`, marca em `_play_index`. `_next_index` com shuffle sorteia só
+entre os não tocados (excluindo a atual); quando esgotam, reseta para
+`{atual}` e recomeça — nunca repete a atual em seguida. Decisão: pular
+manualmente conta como tocada (a faixa começou); limiar de segundos ficaria
+para depois, se pedir.
 
 ## Critérios de aceite gerais
 

@@ -55,6 +55,9 @@ class Backend(GObject.Object):
         self._generation = 0
         self.repeat = "off"
         self.shuffle = False
+        # video_ids já iniciados na geração atual da fila (embaralhar
+        # inteligente: prioriza o que ainda não tocou; ver R13)
+        self._played: set[str] = set()
         self._last_volume = 70
         self._liked: set[str] = set()
         # cliente do YouTube Music: busca, playlists e paginação vivem no
@@ -187,6 +190,7 @@ class Backend(GObject.Object):
         """Toca a faixa e monta a fila com as sugestões do YouTube Music."""
         self.queue = [track]
         self.index = 0
+        self._played = set()
         self.emit("queue-changed")
         self._play_index(0)
 
@@ -321,11 +325,13 @@ class Backend(GObject.Object):
     def play_now(self, track: Track):
         self.queue = [track]
         self.index = 0
+        self._played = set()
         self.emit("queue-changed")
         self._play_index(0)
 
     def set_queue(self, tracks: list[Track], start: int = 0):
         self.queue = list(tracks)
+        self._played = set()
         if not tracks:
             self.index = -1
             self.emit("queue-changed")
@@ -441,7 +447,18 @@ class Backend(GObject.Object):
         if self.shuffle and n > 1:
             import random
 
-            return random.choice([i for i in range(n) if i != self.index])
+            # embaralhar inteligente: prioriza o que ainda não tocou (R13)
+            tocadas = self._played
+            opcoes = [
+                i for i in range(n)
+                if i != self.index and self.queue[i].video_id not in tocadas
+            ]
+            if not opcoes:
+                # ouviu tudo: recomeça o ciclo sem repetir a atual em seguida
+                atual = self.queue[self.index].video_id if 0 <= self.index < n else ""
+                self._played = {atual} if atual else set()
+                opcoes = [i for i in range(n) if i != self.index]
+            return random.choice(opcoes)
         if self.index + 1 < n:
             return self.index + 1
         return 0 if wrap else None
@@ -466,6 +483,7 @@ class Backend(GObject.Object):
     def clear_queue(self):
         self.queue = []
         self.index = -1
+        self._played = set()
         if self._mpv:
             try:
                 self._mpv.command("stop")
@@ -625,6 +643,8 @@ class Backend(GObject.Object):
         if not (0 <= index < len(self.queue)):
             return
         track = self.queue[index]
+        # conta como tocada ao começar (vale pular manual também; ver R13)
+        self._played.add(track.video_id)
         self._generation += 1
         generation = self._generation
 

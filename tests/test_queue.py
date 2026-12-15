@@ -284,3 +284,48 @@ class QueueOrderTest(unittest.TestCase):
         self.assertEqual(titulos(), ["t3", "t0", "t1", "t2"])
         prox = b._next_index(wrap=False)
         self.assertEqual(titulos()[b.index + 1], b.queue[prox].title)
+
+
+class SmartShuffleTest(unittest.TestCase):
+    """Embaralhar inteligente: ouve tudo antes de repetir (R13)."""
+
+    def setUp(self):
+        self.b = Backend()
+        self.b._start_stream = lambda stream, track: None
+        tracks = [Track(f"v{i}", f"t{i}") for i in range(4)]
+        for t in tracks:
+            self.b._store_stream(t.video_id, (f"http://stream/{t.video_id}", "ua"))
+        self.b.set_shuffle(True)
+        self.b.set_queue(list(tracks), 0)
+
+    def test_toca_tudo_antes_de_repetir(self):
+        visitados = [self.b.index]
+        for _ in range(3):
+            self.b.next()
+            visitados.append(self.b.index)
+        self.assertEqual(sorted(visitados), [0, 1, 2, 3])
+
+    def test_ciclo_recomeca_sem_repetir_a_atual(self):
+        for _ in range(4):
+            self.b.next()
+        # esgotou e recomeçou: só a atual está marcada
+        self.assertEqual(len(self.b._played), 2)
+        anterior = self.b.index
+        for _ in range(8):
+            self.b.next()
+            self.assertNotEqual(self.b.index, anterior)
+            anterior = self.b.index
+
+    def test_prioriza_a_unica_nao_tocada(self):
+        self.b.index = 0
+        self.b._played = {"v1", "v2"}
+        self.assertEqual(self.b._next_index(wrap=False), 3)
+
+    def test_fila_nova_reseta_historico(self):
+        self.b.next()
+        self.assertTrue(self.b._played)
+        novas = [Track(f"n{i}", f"n{i}") for i in range(2)]
+        for t in novas:
+            self.b._store_stream(t.video_id, (f"http://stream/{t.video_id}", "ua"))
+        self.b.set_queue(novas, 0)
+        self.assertEqual(self.b._played, {"n0"})

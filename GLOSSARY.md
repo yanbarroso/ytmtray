@@ -70,5 +70,5 @@ Aplicar a **ordem** ao contrário.
 _Avoid_: ordem decrescente, sort desc
 
 **Tocar tudo** e **Embaralhar**:
-Ações do **detalhe** que tocam as **faixas carregadas** naquilo que está na tela — **filtro de faixas** e **ordem** inclusos.
+Ações do **detalhe** que tocam as **faixas carregadas** naquilo que está na tela — **filtro de faixas** e **ordem** inclusos. Com o modo aleatório ligado, o **embaralhar inteligente** prioriza as faixas ainda não tocadas da fila.
 _Avoid_: play all, shuffle
