@@ -8,6 +8,7 @@ import os
 from gi.repository import Gdk, Gio, GLib, Gtk
 
 from ..backend import CONFIG_DIR, Backend
+from ..storage import write_json_atomic
 from .common import CSS, POPUP_H, POPUP_RADIUS, POPUP_W, STATE_FILE, TABS
 from .player import PlayerMixin
 from .playlists import PlaylistsMixin
@@ -176,17 +177,12 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
 
     def _save_state(self):
         try:
-            os.makedirs(CONFIG_DIR, exist_ok=True)
-            with open(STATE_FILE, "w") as fh:
-                json.dump(
-                    {
-                        "expanded": self._expanded,
-                        "last_tab": self._last_tab,
-                        "repeat": self.backend.repeat,
-                        "shuffle": self.backend.shuffle,
-                    },
-                    fh,
-                )
+            write_json_atomic(STATE_FILE, {
+                "expanded": self._expanded,
+                "last_tab": self._last_tab,
+                "repeat": self.backend.repeat,
+                "shuffle": self.backend.shuffle,
+            })
         except Exception:
             pass
 

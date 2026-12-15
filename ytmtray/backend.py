@@ -17,6 +17,8 @@ from dataclasses import dataclass
 
 from gi.repository import GLib, GObject
 
+from .storage import write_json_atomic
+
 CONFIG_DIR = os.path.expanduser(
     os.environ.get("YTMTRAY_CONFIG", "~/.config/ytmtray")
 )
@@ -536,13 +538,7 @@ class Backend(GObject.Object):
             items = self._ensure_yt().get_library_playlists(limit=50)
             out = [_playlist_info(p) for p in items if p.get("playlistId")]
             try:
-                os.makedirs(CACHE_DIR, exist_ok=True)
-                tmp = PLAYLISTS_CACHE + ".tmp"
-                with open(tmp, "w", encoding="utf-8") as fh:
-                    json.dump(out, fh, ensure_ascii=False)
-                    fh.flush()
-                    os.fsync(fh.fileno())
-                os.replace(tmp, PLAYLISTS_CACHE)
+                write_json_atomic(PLAYLISTS_CACHE, out)
             except Exception as exc:
                 # cache antigo fica intacto; a UI ainda recebe a lista fresca
                 GLib.idle_add(

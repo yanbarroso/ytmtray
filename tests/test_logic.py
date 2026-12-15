@@ -1003,6 +1003,35 @@ class ThreadPoolTest(unittest.TestCase):
         self.assertEqual(sorted(out), [("a", b"img"), ("b", b"img")])
 
 
+class AtomicWriteTest(unittest.TestCase):
+    def test_grava_json_criando_diretorio_e_permissao(self):
+        import json
+
+        from ytmtray.storage import write_json_atomic
+
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "sub", "state.json")
+            write_json_atomic(path, {"a": 1}, mode=0o600)
+            with open(path, encoding="utf-8") as fh:
+                self.assertEqual(json.load(fh), {"a": 1})
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
+            # o .tmp some depois do replace
+            self.assertEqual(os.listdir(os.path.dirname(path)), ["state.json"])
+
+    def test_falha_no_meio_preserva_arquivo_antigo(self):
+        import json
+
+        from ytmtray.storage import write_json_atomic
+
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "state.json")
+            write_json_atomic(path, {"ok": True})
+            with self.assertRaises(TypeError):
+                write_json_atomic(path, {"x": object()})
+            with open(path, encoding="utf-8") as fh:
+                self.assertEqual(json.load(fh), {"ok": True})
+
+
 class BlurFallbackTest(unittest.TestCase):
     """O popup fica opaco quando o Blur my Shell pausa o blur no modo economia."""
 
