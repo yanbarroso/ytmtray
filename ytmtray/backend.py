@@ -32,6 +32,31 @@ def _ytdlp_path() -> str:
     return candidate if os.path.exists(candidate) else "yt-dlp"
 
 
+class _LockedYT:
+    """Serializa o uso da sessão `requests` do ytmusicapi entre threads.
+
+    `_yt_lock` só protegia a construção do objeto; o `Session` interno não é
+    thread-safe, e prefetch, busca e likes chamam a mesma instância ao mesmo
+    tempo. O lock é reentrante porque uma chamada de alto nível do ytmusicapi
+    chama métodos internos do próprio objeto.
+    """
+
+    def __init__(self, yt, lock):
+        self._yt = yt
+        self._lock = lock
+
+    def __getattr__(self, name):
+        attr = getattr(self._yt, name)
+        if not callable(attr):
+            return attr
+
+        def chamada(*args, **kwargs):
+            with self._lock:
+                return attr(*args, **kwargs)
+
+        return chamada
+
+
 @dataclass
 class Track:
     video_id: str
@@ -212,7 +237,7 @@ class Backend(GObject.Object):
         self.index = -1
         self._mpv = None
         self._lock = threading.Lock()
-        self._yt_lock = threading.Lock()
+        self._yt_lock = threading.RLock()
         # faixas cujo stream já foi re-resolvido uma vez após erro
         self._retried: set[str] = set()
         # callback opcional (mpris) para emitir PropertiesChanged
@@ -244,6 +269,8 @@ class Backend(GObject.Object):
         self._prefetch_gen = 0
         self._prefetch_thread: threading.Thread | None = None
         self._prefetch_lock = threading.Lock()
+        # playlist aberta no detalhe: o LRU não pode despejá-la
+        self._pinned_pid: str | None = None
         # cache para a thread do MPRIS (evita tocar no mpv fora da thread principal)
         self.snapshot = {
             "title": "",
@@ -294,7 +321,7 @@ class Backend(GObject.Object):
 
     def _ensure_yt(self):
         if self.yt is not None:
-            return self.yt
+            return _LockedYT(self.yt, self._yt_lock)
         with self._yt_lock:
             if self.yt is None:
                 from ytmusicapi import YTMusic
@@ -305,7 +332,7 @@ class Backend(GObject.Object):
                 else:
                     self.yt = YTMusic()
                     self.auth = False
-        return self.yt
+            return _LockedYT(self.yt, self._yt_lock)
 
     def _async(self, fn, *args, done=None):
         def run():
@@ -568,10 +595,22 @@ class Backend(GObject.Object):
             self._prefetch_queue.clear()
             self._prefetch_abort.set()
             self._prefetch_current = None
+            self._pinned_pid = None
             self._playlist_state.clear()
             self._state_order.clear()
+
+    def pin_playlist(self, pid: str | None):
+        """Playlist aberta no detalhe fica protegida do despejo do LRU."""
+        with self._prefetch_lock:
+            self._pinned_pid = pid or None
+
+    def _lock_for(self, pid: str) -> threading.Lock:
         with self._playlist_lock:
-            self._playlist_locks.clear()
+            lock = self._playlist_locks.get(pid)
+            if lock is None:
+                lock = threading.Lock()
+                self._playlist_locks[pid] = lock
+            return lock
 
     def _state(self, pid: str, *, create: bool = True):
         """Estado em memória da playlist, com o teto LRU do cache de sessão."""
@@ -594,15 +633,18 @@ class Backend(GObject.Object):
                 self._state_order.remove(pid)
             self._state_order.append(pid)
             while len(self._state_order) > _MAX_PLAYLISTS:
-                antigo = self._state_order[0]
-                if antigo in self._prefetch_active:
-                    # não descarta a que está baixando agora
-                    self._state_order.append(self._state_order.pop(0))
-                    continue
-                self._state_order.pop(0)
-                self._playlist_state.pop(antigo, None)
-                with self._playlist_lock:
-                    self._playlist_locks.pop(antigo, None)
+                vitima = next(
+                    (
+                        p
+                        for p in self._state_order
+                        if p not in self._prefetch_active and p != self._pinned_pid
+                    ),
+                    None,
+                )
+                if vitima is None:
+                    break
+                self._state_order.remove(vitima)
+                self._playlist_state.pop(vitima, None)
             return st
 
     def _prefetch_worker(self):
@@ -652,17 +694,18 @@ class Backend(GObject.Object):
             # prefetch que ninguém vai continuar não se espera
             ativo = pid == self._prefetch_current
             if st is not None:
-                have = len(st["tracks"])
-                if st["done"] or have > offset or not ativo:
-                    if have <= offset and not st["done"]:
-                        return None  # parcial sem dono: cai na cadeia
-                    page = st["tracks"][offset : offset + limit]
-                    total = have if st["done"] else (st["total"] or have)
-                    return {
-                        "tracks": page,
-                        "total": total,
-                        "has_more": (not st["done"]) or offset + len(page) < have,
-                    }
+                with self._lock_for(pid):
+                    have = len(st["tracks"])
+                    if st["done"] or have > offset or not ativo:
+                        if have <= offset and not st["done"]:
+                            return None  # parcial sem dono: cai na cadeia
+                        page = st["tracks"][offset : offset + limit]
+                        total = have if st["done"] else (st["total"] or have)
+                        return {
+                            "tracks": page,
+                            "total": total,
+                            "has_more": (not st["done"]) or offset + len(page) < have,
+                        }
             elif not ativo:
                 return None
             if time.monotonic() > deadline:
@@ -675,12 +718,7 @@ class Backend(GObject.Object):
             cached = self._cached_page(pid, offset, limit)
             if cached is not None:
                 return cached
-        with self._playlist_lock:
-            lock = self._playlist_locks.get(pid)
-            if lock is None:
-                lock = threading.Lock()
-                self._playlist_locks[pid] = lock
-        with lock:
+        with self._lock_for(pid):
             st = self._state(pid)
             have = len(st["tracks"])
             if not st["started"] and offset > have:

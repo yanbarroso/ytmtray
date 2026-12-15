@@ -559,7 +559,44 @@ class PlaylistPageTest(unittest.TestCase):
         for pid in ("P1", "P2", "P3", "P4"):
             self.page(0, 1, pid=pid)
         self.assertEqual(sorted(self.b._playlist_state), ["P2", "P3", "P4"])
-        self.assertNotIn("P1", self.b._playlist_locks)
+
+    def test_lru_nao_descarta_playlist_fixada(self):
+        self.b.pin_playlist("P1")
+        for pid in ("P1", "P2", "P3", "P4"):
+            self.page(0, 1, pid=pid)
+        self.assertIn("P1", self.b._playlist_state)
+        self.assertNotIn("P2", self.b._playlist_state)
+
+    def test_cached_page_le_sob_lock_da_playlist(self):
+        self.page(0, 5)  # deixa o estado completo em memória
+        eventos = []
+
+        class _Ctx:
+            def __enter__(self):
+                eventos.append("enter")
+
+            def __exit__(self, *_a):
+                eventos.append("exit")
+
+        self.b._lock_for = lambda _pid: _Ctx()
+        out = self.b._playlist_page_sync("P", 0, 2)
+        self.assertEqual([t.video_id for t in out["tracks"]], ["a", "b"])
+        self.assertEqual(eventos, ["enter", "exit"])
+
+    def test_ytmusicapi_usa_lock_de_sessao(self):
+        import threading
+
+        from ytmtray.backend import _LockedYT
+
+        lock = threading.RLock()
+
+        class _YT:
+            def chamar(self):
+                return lock._is_owned()
+
+        yt = _LockedYT(_YT(), lock)
+        self.assertTrue(yt.chamar())
+        self.assertFalse(lock._is_owned())
 
     def test_hover_preempta_o_prefetch_em_curso(self):
         self.b._playlist_page_sync("A", 0, 1, prefetch=True)

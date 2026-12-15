@@ -469,6 +469,7 @@ class PlaylistsMixin:
     def _open_playlist_detail(self, item):
         # abrir manda mais que pré-carregar as outras: para o prefetch
         self.backend.abort_prefetch()
+        self.backend.pin_playlist(item.get("id", ""))
         self._pl_detail = item
         self._pl_tracks = []
         self._pl_view = []
