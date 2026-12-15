@@ -333,7 +333,7 @@ caso contrário adiar.
 
 ## Fase 3 — Ferramental
 
-### R11 — `pyproject.toml`, `ruff`, `pytest` e testes divididos
+### R11 — `pyproject.toml`, `ruff`, `pytest` e testes divididos (feito)
 
 **Onde:** raiz do repo, `tests/`.
 
@@ -344,10 +344,18 @@ caso contrário adiar.
 - Verificar se `ruff`/`pytest` estão instalados no venv (se não, adicionar ao
   `requirements-dev.txt` e instalar via pip; sem rede, apenas configurar e
   rodar o `unittest` como hoje).
-- Quebrar `tests/test_logic.py` (870 linhas) em `test_queue.py`,
-  `test_playlists.py`, `test_ui.py`, `test_blur.py`, `test_mpris.py` mantendo
-  imports/fakes compartilhados num `tests/_helpers.py`.
-- Rodar ruff e corrigir só erros novos/seguros (sem reformatar massa).
+- Quebrar `tests/test_logic.py` em `test_queue.py`, `test_playlists.py`,
+  `test_ui.py`, `test_mpris.py`, `test_core.py`, `test_blur.py` mantendo
+  imports/fakes compartilhados num `tests/_helpers.py` (com
+  `tests/__init__.py` para o import de pacote funcionar nos dois runners).
+- Rodar ruff e corrigir só erros novos/seguros (sem reformatar massa):
+  `ruff check --fix` (imports não usados/ordem); `ruff format` não aplicado
+  (reformaria 12 arquivos). Exceção: a sonda `import mpris_server` em
+  `mpris.py` ganhou `# noqa: F401` em vez de ser removida — ela é o teste de
+  disponibilidade da dependência opcional.
+
+**Resultado:** 72 testes verdes nos dois runners (`pytest tests -q` e
+`unittest discover -s tests -q`); `ruff check ytmtray tests` limpo.
 
 ---
 

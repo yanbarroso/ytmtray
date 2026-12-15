@@ -1,0 +1,19 @@
+[project]
+name = "ytmtray"
+version = "0.1.0"
+description = "Popup GTK que toca YouTube Music: busca, playlists e fila, com áudio no mpv"
+requires-python = ">=3.12"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "UP"]
+ignore = ["E501"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["ytmtray"]

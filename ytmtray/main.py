@@ -10,7 +10,7 @@ import gi
 gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 
-from gi.repository import Adw, Gio, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, Gio, GLib  # noqa: E402
 
 
 def apply_gtk_theme():
@@ -38,8 +38,8 @@ class Application(Adw.Application):
 
     def do_activate(self):
         if self._popup is None:
-            from .backend import Backend
             from . import mpris, tray
+            from .backend import Backend
             from .ui import Popup
 
             self.backend = Backend()

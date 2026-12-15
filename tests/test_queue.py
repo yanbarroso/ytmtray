@@ -1,0 +1,282 @@
+"""Testes da fila: ordem real, rádio e operações."""
+
+import os
+import sys
+import time
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+from gi.repository import GLib
+
+from ytmtray.backend import Backend, Track
+
+
+class QueueLogicTest(unittest.TestCase):
+    def setUp(self):
+        self.b = Backend()
+        self.played = []
+        self.b._play_index = lambda i: self.played.append(i)
+        self.b.queue = [Track(str(i), f"t{i}") for i in range(4)]
+        self.b.index = 0
+
+    def test_move_atual_para_baixo(self):
+        self.b.move(0, 2)
+        self.assertEqual(self.b.index, 2)
+        self.assertEqual([t.title for t in self.b.queue], ["t1", "t2", "t0", "t3"])
+
+    def test_move_outra_antes_da_atual(self):
+        self.b.index = 2
+        self.b.move(0, 3)
+        self.assertEqual(self.b.index, 1)
+        self.assertEqual(self.b.queue[self.b.index].title, "t2")
+
+    def test_remove_antes_da_atual_ajusta_indice(self):
+        self.b.index = 2
+        self.b.remove(1)
+        self.assertEqual(self.b.index, 1)
+        self.assertEqual(self.b.queue[self.b.index].title, "t2")
+        self.assertEqual(self.played, [])
+
+    def test_remove_atual_toca_a_proxima(self):
+        self.b.index = 1
+        self.b.remove(1)
+        self.assertEqual(self.b.index, 1)
+        self.assertEqual(self.played, [1])
+        self.assertEqual(self.b.queue[self.b.index].title, "t2")
+
+    def test_remove_ultima_da_fila_zera(self):
+        self.b.queue = [Track("x", "x")]
+        self.b.index = 0
+        self.b.remove(0)
+        self.assertEqual(self.b.queue, [])
+        self.assertEqual(self.b.index, -1)
+
+    def test_remove_depois_da_atual_nao_toca(self):
+        self.b.index = 1
+        self.b.remove(3)
+        self.assertEqual(self.b.index, 1)
+        self.assertEqual(self.played, [])
+        self.assertEqual(len(self.b.queue), 3)
+
+    def test_play_next_move_para_depois_da_atual(self):
+        self.b.index = 1
+        self.b.play_next(3)
+        self.assertEqual(self.b.queue[2].title, "t3")
+
+    def test_next_wrap_e_shuffle(self):
+        self.b.index = 3
+        self.assertIsNone(self.b._next_index(wrap=False))
+        self.assertEqual(self.b._next_index(wrap=True), 0)
+        self.b.set_shuffle(True)
+        idx = self.b._next_index(wrap=False)
+        self.assertIn(idx, (0, 1, 2))
+        self.assertNotEqual(idx, self.b.index)
+
+    def test_repeat_cycle(self):
+        self.assertEqual(self.b.cycle_repeat(), "all")
+        self.assertEqual(self.b.cycle_repeat(), "one")
+        self.assertEqual(self.b.cycle_repeat(), "off")
+
+    def test_cache_de_stream_expira(self):
+        self.b._store_stream("v", ("url", "ua"))
+        self.assertEqual(self.b._cached_stream("v"), ("url", "ua"))
+        url, ua, _ts = self.b._streams["v"]
+        self.b._streams["v"] = (url, ua, time.time() - self.b._STREAM_TTL - 1)
+        self.assertIsNone(self.b._cached_stream("v"))
+        self.assertNotIn("v", self.b._streams)
+
+    def test_cache_respeita_limite(self):
+        for i in range(self.b._STREAM_MAX):
+            self.b._streams[f"v{i}"] = ("u", "a", float(i))
+        self.b._store_stream("new", ("u", "a"))
+        self.assertEqual(len(self.b._streams), self.b._STREAM_MAX)
+        self.assertNotIn("v0", self.b._streams)
+        self.assertIn("new", self.b._streams)
+
+    def test_retry_stream_so_uma_vez(self):
+        self.b.queue = [Track("v1", "t1")]
+        self.b.index = 0
+        self.b._store_stream("v1", ("url", "ua"))
+        calls = []
+        self.b._play_index = lambda i: calls.append(i)
+        self.b._retry_stream()
+        self.assertNotIn("v1", self.b._streams)
+        self.assertEqual(calls, [0])
+        self.b._retry_stream()
+        self.assertEqual(calls, [0])
+
+    def test_like_falha_chama_done_false(self):
+        def boom():
+            raise RuntimeError("sem login")
+        self.b._ensure_yt = boom
+        results = []
+
+        def done(ok):
+            results.append(ok)
+            loop.quit()
+
+        loop = GLib.MainLoop()
+        self.b.set_like("v", True, done=done)
+        GLib.timeout_add_seconds(2, loop.quit)
+        loop.run()
+        self.assertEqual(results, [False])
+
+    def test_end_file_com_objeto_mpv_avanca_e_ignora_stop(self):
+        class _Data:
+            def __init__(self, reason):
+                self.reason = reason
+
+        class _Event:
+            def __init__(self, reason):
+                self.data = _Data(reason)
+
+        loop = GLib.MainLoop()
+        self.b._play_index = lambda i: (self.played.append(i), loop.quit())
+        # stop (2) não deve avançar
+        self.b._on_end_file(_Event(2))
+        GLib.idle_add(loop.quit)
+        loop.run()
+        self.assertEqual(self.b.index, 0)
+        self.assertEqual(self.played, [])
+
+        # eof (0) deve avançar para a faixa 1
+        loop = GLib.MainLoop()
+        self.b._play_index = lambda i: (self.played.append(i), loop.quit())
+        self.b._on_end_file(_Event(0))
+        GLib.timeout_add_seconds(2, loop.quit)
+        loop.run()
+        self.assertEqual(self.b.index, 1)
+        self.assertEqual(self.played, [1])
+
+    def test_play_index_para_faixa_anterior_e_deduplica_resolve(self):
+        import threading
+
+        b = Backend()
+        b.queue = [Track("v1", "t1"), Track("v2", "t2")]
+        b.index = 0
+        cmds = []
+
+        class _Mpv:
+            idle_active = False
+            pause = False
+
+            def command(self, *args):
+                cmds.append(args)
+
+        b._mpv = _Mpv()
+        started = threading.Event()
+        release = threading.Event()
+        calls = []
+
+        def fake_resolve(track):
+            calls.append(track.video_id)
+            started.set()
+            release.wait(timeout=2)
+            return (f"http://stream/{track.video_id}", "ua")
+
+        b._resolve = fake_resolve
+        b._start_stream = lambda stream, track: None
+
+        # prefetch começa a resolver v2
+        b.prefetch([b.queue[1]])
+        self.assertTrue(started.wait(timeout=1))
+        # usuário troca para v2 enquanto o prefetch ainda roda
+        b.index = 1
+        b._play_index(1)
+        # deve ter parado a faixa anterior imediatamente
+        self.assertEqual(cmds, [("stop",)])
+        release.set()
+        # aguarda o resolve concluir
+        deadline = time.time() + 2
+        while b._cached_stream("v2") is None and time.time() < deadline:
+            time.sleep(0.01)
+        # só 1 chamada ao _resolve (reaproveitou o prefetch)
+        self.assertEqual(calls, ["v2"])
+
+
+class QueueOrderTest(unittest.TestCase):
+    def test_play_radio_anexa_sem_apagar_mudancas_da_fila(self):
+        import threading
+
+        b = Backend()
+        b._play_index = lambda i: None
+        started = threading.Event()
+        release = threading.Event()
+
+        class _YT:
+            def get_watch_playlist(self, **_kw):
+                started.set()
+                release.wait(timeout=2)
+                return {"tracks": [
+                    {"videoId": "r1", "title": "r1"},
+                    {"videoId": "r2", "title": "r2"},
+                ]}
+
+        b._ensure_yt = lambda: _YT()
+        b.play_radio(Track("v0", "t0"))
+        self.assertTrue(started.wait(timeout=1))
+        # o usuário mexe na fila antes de a rádio chegar
+        b.enqueue(Track("x", "x"))
+        release.set()
+        loop = GLib.MainLoop()
+
+        def esperar():
+            if len(b.queue) >= 3:
+                loop.quit()
+                return False
+            return True
+
+        GLib.timeout_add(20, esperar)
+        GLib.timeout_add_seconds(2, lambda: (loop.quit(), False)[-1])
+        loop.run()
+        self.assertEqual([t.title for t in b.queue], ["t0", "x", "r1", "r2"])
+
+    def test_lista_da_fila_segue_a_ordem_real(self):
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gtk
+
+        if not Gtk.init_check():
+            self.skipTest("sem display gráfico")
+
+        from ytmtray.ui import Popup
+
+        b = Backend()
+        b.check_auth = lambda _cb: None
+        b._play_index = lambda i: None
+        b.queue = [Track(f"v{i}", f"t{i}") for i in range(4)]
+        b.index = 1
+        popup = Popup(None, b)
+        popup._ensure_page("queue")
+        popup._refresh_queue()
+
+        def titulos():
+            out = []
+
+            def rotulo(w):
+                if isinstance(w, Gtk.Label):
+                    return w.get_text()
+                c = w.get_first_child()
+                while c:
+                    t = rotulo(c)
+                    if t:
+                        return t
+                    c = c.get_next_sibling()
+                return None
+
+            r = popup.queue_list.get_first_child()
+            while r:
+                out.append(rotulo(r))
+                r = r.get_next_sibling()
+            return out
+
+        self.assertEqual(titulos(), ["t0", "t1", "t2", "t3"])
+        # ao mudar a ordem, a lista exibida acompanha a fila e "próxima"
+        # continua sendo a linha logo abaixo da atual
+        b.move(3, 0)
+        popup._refresh_queue()
+        self.assertEqual(titulos(), ["t3", "t0", "t1", "t2"])
+        prox = b._next_index(wrap=False)
+        self.assertEqual(titulos()[b.index + 1], b.queue[prox].title)

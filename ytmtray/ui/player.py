@@ -6,7 +6,7 @@ import glob
 import os
 import time
 
-from gi.repository import Gdk, GLib, Pango, Gtk
+from gi.repository import Gdk, GLib, Gtk, Pango
 
 from .common import _click, _fmt
 from .widgets import CoverImage

@@ -23,11 +23,11 @@ def start(backend: Backend, app=None) -> threading.Thread:
 
 def _run(backend: Backend, app=None):
     try:
-        import mpris_server
+        import mpris_server  # noqa: F401
     except Exception:
         return
 
-    from mpris_server import EventAdapter, PlayState, PlayerAdapter, Server
+    from mpris_server import EventAdapter, PlayerAdapter, PlayState, Server
     from mpris_server.mpris.metadata import MetadataEntries
 
     class Adapter(PlayerAdapter):
