@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 from gi.repository import GLib, GObject
@@ -238,6 +239,13 @@ class Backend(GObject.Object):
         self._mpv = None
         self._lock = threading.Lock()
         self._yt_lock = threading.RLock()
+        # rede leve (capas, listas) x trabalho com ytmusicapi/yt-dlp; evita
+        # abrir dezenas de threads por renderização de lista
+        self._io_pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="ytm-io")
+        self._work_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ytm-work")
+        # url -> callbacks esperando o mesmo download em voo
+        self._bytes_inflight: dict[str, list] = {}
+        self._bytes_lock = threading.Lock()
         # faixas cujo stream já foi re-resolvido uma vez após erro
         self._retried: set[str] = set()
         # callback opcional (mpris) para emitir PropertiesChanged
@@ -334,7 +342,7 @@ class Backend(GObject.Object):
                     self.auth = False
             return _LockedYT(self.yt, self._yt_lock)
 
-    def _async(self, fn, *args, done=None):
+    def _async(self, fn, *args, done=None, pool: str = "work"):
         def run():
             try:
                 result = fn(*args)
@@ -344,7 +352,8 @@ class Backend(GObject.Object):
             if done:
                 GLib.idle_add(done, result)
 
-        threading.Thread(target=run, daemon=True).start()
+        executor = self._io_pool if pool == "io" else self._work_pool
+        executor.submit(run)
 
     def search_all(self, query: str, done):
         """Busca geral: devolve (músicas, artistas, álbuns, playlists)."""
@@ -830,11 +839,31 @@ class Backend(GObject.Object):
         return tracks, next_token, int(meta.get("trackCount") or 0)
 
     def fetch_bytes(self, url: str, done):
-        def work():
-            with urllib.request.urlopen(url, timeout=15) as resp:
-                return resp.read()
+        if not url:
+            return
+        with self._bytes_lock:
+            callbacks = self._bytes_inflight.get(url)
+            if callbacks is not None:
+                if done:
+                    callbacks.append(done)
+                return
+            self._bytes_inflight[url] = [done] if done else []
 
-        self._async(work, done=done)
+        def run():
+            try:
+                with urllib.request.urlopen(url, timeout=15) as resp:
+                    data = resp.read()
+            except Exception as exc:
+                with self._bytes_lock:
+                    self._bytes_inflight.pop(url, None)
+                GLib.idle_add(self.emit, "error", f"{type(exc).__name__}: {exc}")
+                return
+            with self._bytes_lock:
+                callbacks = self._bytes_inflight.pop(url, [])
+            for cb in callbacks:
+                GLib.idle_add(cb, data)
+
+        self._io_pool.submit(run)
 
     # ---------- mpv ----------
 
@@ -994,7 +1023,7 @@ class Backend(GObject.Object):
                 pass
             GLib.idle_add(self.emit, "queue-changed")
 
-        threading.Thread(target=fill, daemon=True).start()
+        self._work_pool.submit(fill)
 
     def stop(self):
         """MPRIS Stop: pausa e volta ao início, sem alternar estado."""
@@ -1114,7 +1143,7 @@ class Backend(GObject.Object):
             if done:
                 GLib.idle_add(done, ok)
 
-        threading.Thread(target=run, daemon=True).start()
+        self._work_pool.submit(run)
 
     def is_liked(self, video_id: str) -> bool:
         return video_id in self._liked
@@ -1267,9 +1296,7 @@ class Backend(GObject.Object):
             with self._inflight_lock:
                 if track.video_id in self._inflight:
                     continue
-            threading.Thread(
-                target=self._resolve_cached, args=(track,), daemon=True
-            ).start()
+            self._io_pool.submit(self._resolve_cached, track)
 
     def _play_index(self, index: int):
         if not (0 <= index < len(self.queue)):
@@ -1305,7 +1332,7 @@ class Backend(GObject.Object):
 
             GLib.idle_add(apply)
 
-        threading.Thread(target=work, daemon=True).start()
+        self._io_pool.submit(work)
 
     def _start_stream(self, stream, track: Track):
         url, user_agent = stream

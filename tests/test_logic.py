@@ -937,6 +937,72 @@ class QueueOrderTest(unittest.TestCase):
         self.assertEqual(titulos()[b.index + 1], b.queue[prox].title)
 
 
+class ThreadPoolTest(unittest.TestCase):
+    def test_async_usa_pool_de_trabalho(self):
+        b = Backend()
+        submits = []
+
+        class _Pool:
+            def submit(self, fn, *a, **k):
+                submits.append(fn)
+
+        b._work_pool = _Pool()
+        out = []
+        b._async(lambda x: x + 1, 1, done=lambda v: out.append(v))
+        self.assertEqual(len(submits), 1)
+        submits[0]()
+        loop = GLib.MainLoop()
+        GLib.timeout_add(20, lambda: (loop.quit(), False)[-1])
+        GLib.timeout_add_seconds(1, lambda: (loop.quit(), False)[-1])
+        loop.run()
+        self.assertEqual(out, [2])
+
+    def test_fetch_bytes_deduplica_url_em_voo(self):
+        import threading
+        import urllib.request
+
+        b = Backend()
+        start = threading.Event()
+        release = threading.Event()
+        chamadas = []
+
+        class _Resp:
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_a):
+                return False
+
+            def read(self):
+                return b"img"
+
+        def fake_open(url, timeout=15):
+            chamadas.append(url)
+            start.set()
+            release.wait(timeout=2)
+            return _Resp()
+
+        out = []
+        with mock.patch.object(urllib.request, "urlopen", fake_open):
+            b.fetch_bytes("http://x/capa", lambda d: out.append(("a", d)))
+            b.fetch_bytes("http://x/capa", lambda d: out.append(("b", d)))
+            self.assertTrue(start.wait(timeout=1))
+            release.set()
+            loop = GLib.MainLoop()
+
+            def esperar():
+                if len(out) >= 2:
+                    loop.quit()
+                    return False
+                return True
+
+            GLib.timeout_add(20, esperar)
+            GLib.timeout_add_seconds(2, lambda: (loop.quit(), False)[-1])
+            loop.run()
+        self.assertEqual(chamadas, ["http://x/capa"])
+        self.assertEqual(sorted(out), [("a", b"img"), ("b", b"img")])
+
+
 class BlurFallbackTest(unittest.TestCase):
     """O popup fica opaco quando o Blur my Shell pausa o blur no modo economia."""
 
