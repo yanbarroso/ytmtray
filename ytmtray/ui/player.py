@@ -12,14 +12,33 @@ from .common import _click, _fmt
 from .widgets import CoverImage
 
 
-class PlayerMixin:
-    def _build_now_playing(self):
-        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+class PlayerBar(Gtk.Box):
+    """Topo do popup: capa, título, progresso, controles e volume.
+
+    Recebe o backend e três callbacks explícitos; todo o estado do player
+    mora aqui (ver R9).
+    """
+
+    def __init__(self, backend, *, on_open_tab, on_toggle_expand,
+                 on_state_changed):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        self.backend = backend
+        self._on_open_tab = on_open_tab
+        self._on_toggle_expand = on_toggle_expand
+        self._on_state_changed = on_state_changed
+        self._cover_for = None
+        self._progress_vid = None
+        self._seeking = False
+        self._tick_id = 0
+        self._sync = False
+        self._error_msg = ""
+        self._error_ts = 0.0
+        self._compact = None
 
         top = Gtk.Box(spacing=8)
         self.cover = CoverImage(size=64)
         self.cover.set_cursor(Gdk.Cursor.new_from_name("pointer"))
-        _click(self.cover, lambda: self._open_tab("queue"))
+        _click(self.cover, lambda: self._on_open_tab("queue"))
         top.append(self.cover)
 
         texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=1)
@@ -62,7 +81,7 @@ class PlayerMixin:
             btn.add_css_class("now-action")
             btn.set_size_request(24, 24)
             btn.set_tooltip_text(tip)
-            btn.connect("clicked", lambda *_, t=tab: self._open_tab(t))
+            btn.connect("clicked", lambda *_, t=tab: self._on_open_tab(t))
             self.quick_tabs_box.append(btn)
         right.append(self.quick_tabs_box)
         self.expand_btn = Gtk.Button.new_from_icon_name("pan-down-symbolic")
@@ -70,11 +89,11 @@ class PlayerMixin:
         self.expand_btn.add_css_class("now-action")
         self.expand_btn.set_size_request(24, 24)
         self.expand_btn.set_tooltip_text("Expandir")
-        self.expand_btn.connect("clicked", lambda *_: self.toggle_expanded())
+        self.expand_btn.connect("clicked", lambda *_: self._on_toggle_expand())
         right.append(self.expand_btn)
         top.append(right)
 
-        box.append(top)
+        self.append(top)
 
         # tempos acima da barra: 0:00 à esquerda, 0:00 à direita
         self.times_box = Gtk.Box(spacing=6)
@@ -101,7 +120,7 @@ class PlayerMixin:
         self.progress.set_sensitive(False)
         self.progress.connect("change-value", self._on_seek)
         seek.append(self.progress)
-        box.append(seek)
+        self.append(seek)
 
         controls = Gtk.Box(spacing=4)
         self.controls_box = controls
@@ -129,7 +148,7 @@ class PlayerMixin:
             btn.add_css_class("circular")
             btn.set_size_request(32, 32)
             controls.append(btn)
-        box.append(controls)
+        self.append(controls)
 
         vol = Gtk.Box(spacing=6)
         self.vol_box = vol
@@ -149,11 +168,13 @@ class PlayerMixin:
         self.vol_lbl.set_width_chars(4)
         self.vol_lbl.set_xalign(1)
         vol.append(self.vol_lbl)
-        box.append(vol)
+        self.append(vol)
 
-        self.player_box = box
-        return box
-    def _set_mini(self, on):
+        self.player_box = self
+        self.shuffle_btn.set_active(self.backend.shuffle)
+        self._apply_repeat()
+    def set_expanded(self, on):
+        """Modo expandido: mostra os controles; recolhido: só o mini player."""
         if on == self._compact:
             return
         self._compact = on
@@ -166,10 +187,12 @@ class PlayerMixin:
             widget.set_visible(not on)
         self.compact_play.set_visible(on)
         self.cover.set_size(40 if on else 64)
+        self.expand_btn.set_icon_name("pan-up-symbolic" if on else "pan-down-symbolic")
+        self.expand_btn.set_tooltip_text("Recolher" if on else "Expandir")
 
-    def _sync_tick(self):
-        """Liga/desliga o loop do player conforme a janela está visível."""
-        if self.get_visible():
+    def set_ticking(self, on: bool):
+        """Liga/desliga o loop do player (o Popup chama no notify::visible)."""
+        if on:
             if not self._tick_id:
                 self._tick_id = GLib.timeout_add(0, self._tick_loop)
         elif self._tick_id:
@@ -179,7 +202,8 @@ class PlayerMixin:
     def _tick_loop(self):
         self._tick_id = 0
         self._tick()
-        if not self.get_visible():
+        root = self.get_root()
+        if root is None or not root.get_visible():
             return False
         # 500 ms tocando (ou arrastando a barra); 1 s parado
         atraso = 500 if (self.backend.snapshot.get("playing") or self._seeking) else 1000
@@ -258,7 +282,7 @@ class PlayerMixin:
     def _on_repeat(self):
         self.backend.cycle_repeat()
         self._apply_repeat()
-        self._save_state()
+        self._on_state_changed()
 
     def _apply_repeat(self):
         mode = self.backend.repeat
@@ -276,7 +300,7 @@ class PlayerMixin:
 
     def _on_shuffle(self, button):
         self.backend.set_shuffle(button.get_active())
-        self._save_state()
+        self._on_state_changed()
 
     def _on_like(self, active):
         if getattr(self, "_sync", False):
@@ -326,7 +350,7 @@ class PlayerMixin:
         self._seeking = False
         return False
 
-    def _show_error(self, msg):
+    def show_error(self, msg):
         self._error_msg = msg[:100]
         self._error_ts = time.monotonic()
         self.artist_lbl.set_text(self._error_msg)

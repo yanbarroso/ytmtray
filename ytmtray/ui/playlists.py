@@ -11,7 +11,15 @@ from gi.repository import Gio, GLib, Gtk
 
 from ..storage import DiskCoverCache
 from .playlist_detail import PlaylistDetail
-from .widgets import CollectionRow, wrap_row
+from .widgets import (
+    CollectionRow,
+    clear_listbox,
+    make_listbox,
+    make_scrolled,
+    show_empty,
+    show_loading,
+    wrap_row,
+)
 
 
 def _norm(text):
@@ -57,8 +65,8 @@ class PlaylistsMixin:
         self.pl_list_filter.set_placeholder_text("Filtrar playlists…")
         self.pl_list_filter.connect("search-changed", lambda *_: self._render_playlists())
         page.append(self.pl_list_filter)
-        self.playlist_list = self._listbox()
-        self.playlist_scroll = self._scrolled(self.playlist_list)
+        self.playlist_list = make_listbox()
+        self.playlist_scroll = make_scrolled(self.playlist_list)
         self.playlist_scroll.get_vadjustment().connect(
             "value-changed", lambda *_: self._pl_prefetch_visible())
         page.append(self.playlist_scroll)
@@ -104,8 +112,8 @@ class PlaylistsMixin:
             if hasattr(self, "auth_banner"):
                 self.auth_lbl.set_text(msg or "Sem login no YouTube Music.")
                 self.auth_banner.set_visible(True)
-                self._clear(self.playlist_list)
-                self._empty(
+                clear_listbox(self.playlist_list)
+                show_empty(
                     self.playlist_list,
                     "Entre em music.youtube.com no navegador e clique em Reautenticar.",
                 )
@@ -187,7 +195,7 @@ class PlaylistsMixin:
             if cached:
                 self._set_playlists(cached)
             else:
-                self._loading(self.playlist_list)
+                show_loading(self.playlist_list)
         self._playlists_loading = True
         self.backend.refresh_playlists(self._playlists_ready)
 
@@ -211,7 +219,7 @@ class PlaylistsMixin:
         if not hasattr(self, "playlist_list"):
             return
         self._pl_render_token = getattr(self, "_pl_render_token", 0) + 1
-        self._clear(self.playlist_list)
+        clear_listbox(self.playlist_list)
         self._playlist_rows = []
         query = _norm(self.pl_list_filter.get_text().strip())
         items = [
@@ -219,7 +227,7 @@ class PlaylistsMixin:
             if not query or query in _norm(d.get("title", ""))
         ]
         if not items:
-            self._empty(
+            show_empty(
                 self.playlist_list,
                 "Nada encontrado" if query else "Nenhuma playlist na biblioteca",
             )
@@ -322,7 +330,7 @@ class PlaylistsMixin:
         if not hasattr(self, "playlist_list") or not self.backend.auth:
             return
         if not getattr(self, "_playlist_items", []):
-            self._loading(self.playlist_list)
+            show_loading(self.playlist_list)
         self._load_playlists(force=True)
 
     # ---------- capas ----------

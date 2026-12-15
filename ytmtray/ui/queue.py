@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from gi.repository import Gdk, GObject, Gtk
 
-from .widgets import wrap_row
+from .widgets import clear_listbox, make_listbox, make_scrolled, show_empty, wrap_row
 
 
 class QueueMixin:
@@ -26,13 +26,13 @@ class QueueMixin:
         top.append(clear)
         box.append(top)
 
-        self.queue_list = self._listbox()
+        self.queue_list = make_listbox()
         target = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
         target.connect("drop", self._on_queue_drop)
         self.queue_list.add_controller(target)
 
         overlay = Gtk.Overlay()
-        overlay.set_child(self._scrolled(self.queue_list))
+        overlay.set_child(make_scrolled(self.queue_list))
         fade = Gtk.Box()
         fade.add_css_class("fade-bottom")
         fade.set_size_request(-1, 24)
@@ -66,13 +66,13 @@ class QueueMixin:
     def _refresh_queue(self):
         if not hasattr(self, "queue_list"):
             return
-        self._clear(self.queue_list)
+        clear_listbox(self.queue_list)
         queue = self.backend.queue
         current = self.backend.current_index
         if not queue:
             if hasattr(self, "queue_footer"):
                 self.queue_footer.set_text("Fila vazia")
-            self._empty(self.queue_list, "Fila vazia")
+            show_empty(self.queue_list, "Fila vazia")
             return
 
         # shortcut: um TrackRow por faixa; fila longa (milhares) custa caro.

@@ -342,24 +342,24 @@ class UiWidgetsTest(unittest.TestCase):
         popup = Popup(None, b)
         # state.json do usuário pode abrir expandido: garante o estado recolhido
         popup.set_expanded(False, animate=False)
-        popup.cover.set_bytes(png)
+        popup.player_bar.cover.set_bytes(png)
 
-        self.assertEqual(popup.cover.measure(Gtk.Orientation.HORIZONTAL, -1).natural, 64)
-        self.assertEqual(popup.cover.measure(Gtk.Orientation.VERTICAL, -1).natural, 64)
+        self.assertEqual(popup.player_bar.cover.measure(Gtk.Orientation.HORIZONTAL, -1).natural, 64)
+        self.assertEqual(popup.player_bar.cover.measure(Gtk.Orientation.VERTICAL, -1).natural, 64)
 
         popup.set_expanded(True, tab="search", animate=False)
         for tab in ("search", "queue", "library", "search"):
             popup._open_tab(tab)
             self.assertEqual(
-                popup.cover.measure(Gtk.Orientation.HORIZONTAL, -1).natural, 40
+                popup.player_bar.cover.measure(Gtk.Orientation.HORIZONTAL, -1).natural, 40
             )
             self.assertEqual(
-                popup.cover.measure(Gtk.Orientation.VERTICAL, -1).natural, 40
+                popup.player_bar.cover.measure(Gtk.Orientation.VERTICAL, -1).natural, 40
             )
 
         popup.set_expanded(False, animate=False)
-        self.assertEqual(popup.cover.measure(Gtk.Orientation.HORIZONTAL, -1).natural, 64)
-        self.assertEqual(popup.cover.measure(Gtk.Orientation.VERTICAL, -1).natural, 64)
+        self.assertEqual(popup.player_bar.cover.measure(Gtk.Orientation.HORIZONTAL, -1).natural, 64)
+        self.assertEqual(popup.player_bar.cover.measure(Gtk.Orientation.VERTICAL, -1).natural, 64)
 
 
 class PollingTest(unittest.TestCase):
@@ -392,7 +392,7 @@ class PollingTest(unittest.TestCase):
 
         popup.present()
         roda()
-        self.assertNotEqual(popup._tick_id, 0)
+        self.assertNotEqual(popup.player_bar._tick_id, 0)
         popup.hide()
         roda()
-        self.assertEqual(popup._tick_id, 0)
+        self.assertEqual(popup.player_bar._tick_id, 0)

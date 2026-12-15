@@ -10,7 +10,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk
 from ..backend import CONFIG_DIR, Backend
 from ..storage import write_json_atomic
 from .common import CSS, POPUP_H, POPUP_W, STATE_FILE, TABS
-from .player import PlayerMixin
+from .player import PlayerBar
 from .playlists import PlaylistsMixin
 from .queue import QueueMixin
 from .search import SearchMixin
@@ -46,28 +46,19 @@ def _power_saver_active() -> bool:
         return False
 
 
-class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
+class Popup(Gtk.Window, SearchMixin, QueueMixin, PlaylistsMixin):
     def __init__(self, app, backend: Backend):
         super().__init__(application=app)
         self.backend = backend
-        self._seeking = False
-        self._cover_for = None
-        self._progress_vid = None
-        self._seeking = False
-        self._tick_id = 0
         self._layer = None
         self._blur_on = None
         self._search_timer = 0
         self._results = None
         self._shown = 18
-        self._sync = False
         self._filter = "songs"
         self._query = ""
         self._playlists = []
         self._playlists_loading = False
-        self._error_msg = ""
-        self._error_ts = 0.0
-        self._compact = None
         self._applied_h = 0
         self._expanded = False
         self._last_tab = "search"
@@ -94,9 +85,7 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
             getattr(body, f"set_margin_{side}")(10)
         card.append(body)
 
-        body.append(self._build_now_playing())
-        self.shuffle_btn.set_active(self.backend.shuffle)
-        self._apply_repeat()
+        body.append(self._build_player_bar())
 
         # abas só aparecem expandido (conteúdo é construído na primeira abertura)
         self.revealer = Gtk.Revealer()
@@ -138,7 +127,7 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
         self._setup_keys()
 
         backend.connect("queue-changed", lambda *_: self._refresh_queue())
-        backend.connect("error", lambda _b, msg: self._show_error(msg))
+        backend.connect("error", lambda _b, msg: self.player_bar.show_error(msg))
         self._refresh_queue()
         # valida o login antes de pedir playlists (falha cedo e explica)
         backend.check_auth(self._show_auth)
@@ -147,9 +136,23 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
         self._restore_state()
 
         # o timer do player segue a visibilidade: parado com o popup fechado
-        self.connect("notify::visible", lambda *_: self._sync_tick())
+        self.connect("notify::visible",
+                     lambda *_: self.player_bar.set_ticking(self.get_visible()))
 
     # ---------- construção ----------
+
+    def _build_player_bar(self):
+        self.player_bar = PlayerBar(
+            self.backend,
+            on_open_tab=self._open_tab,
+            on_toggle_expand=self.toggle_expanded,
+            on_state_changed=self._save_state,
+        )
+        return self.player_bar
+
+    def _show_error(self, msg):
+        # search/playlists ainda chamam o atalho antigo; some quando virarem tabs
+        self.player_bar.show_error(msg)
 
     def _style_tabs(self, name):
         order = ["search", "queue", "library"]
@@ -237,7 +240,7 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
             self._last_tab = tab
         self._expanded = bool(on)
         # mini antes de medir: o topo encolhe junto com a expansão
-        self._set_mini(on)
+        self.player_bar.set_expanded(on)
         self._ensure_page(self._last_tab)
         if self.stack.get_visible_child_name() != self._last_tab:
             self.stack.set_visible_child_name(self._last_tab)
@@ -249,8 +252,6 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
         self.revealer.set_reveal_child(on)
         if not animate:
             self.revealer.set_transition_duration(200)
-        self.expand_btn.set_icon_name("pan-up-symbolic" if on else "pan-down-symbolic")
-        self.expand_btn.set_tooltip_text("Recolher" if on else "Expandir")
         self._save_state()
         if on or not animate:
             # expandindo (ou restaurando sem animação): define o tamanho na hora
@@ -309,47 +310,7 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
         else:
             self._resize()
 
-    def _listbox(self):
-        lb = Gtk.ListBox()
-        lb.add_css_class("boxed-list")
-        lb.set_selection_mode(Gtk.SelectionMode.NONE)
-        return lb
-
-    @staticmethod
-    def _scrolled(child):
-        sw = Gtk.ScrolledWindow()
-        sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        sw.set_vexpand(True)
-        sw.set_child(child)
-        return sw
-
     # ---------- busca ----------
-
-    def _loading(self, listbox):
-        self._clear(listbox)
-        row = Gtk.ListBoxRow()
-        row.set_activatable(False)
-        spinner = Gtk.Spinner()
-        spinner.start()
-        for side, value in (("top", 18), ("bottom", 18)):
-            getattr(spinner, f"set_margin_{side}")(value)
-        row.set_child(spinner)
-        listbox.append(row)
-
-    def _clear(self, listbox):
-        while (child := listbox.get_first_child()) is not None:
-            listbox.remove(child)
-
-    def _empty(self, listbox, text):
-        row = Gtk.ListBoxRow()
-        lab = Gtk.Label(label=text)
-        lab.add_css_class("dim")
-        lab.set_wrap(True)
-        lab.set_justify(Gtk.Justification.CENTER)
-        for side, value in (("top", 14), ("bottom", 14)):
-            getattr(lab, f"set_margin_{side}")(value)
-        row.set_child(lab)
-        listbox.append(row)
 
     def _load_css(self):
         provider = Gtk.CssProvider()

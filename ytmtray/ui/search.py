@@ -8,7 +8,17 @@ from gi.repository import GLib, Gtk
 
 from ..storage import DiskCoverCache
 from .playlist_detail import PlaylistDetail
-from .widgets import CollectionRow, DetailHeader, TrackRow, wrap_row
+from .widgets import (
+    CollectionRow,
+    DetailHeader,
+    TrackRow,
+    clear_listbox,
+    make_listbox,
+    make_scrolled,
+    show_empty,
+    show_loading,
+    wrap_row,
+)
 
 
 class SearchMixin:
@@ -47,8 +57,8 @@ class SearchMixin:
         self.chips["songs"].set_active(True)
         box.append(strip)
 
-        self.search_list = self._listbox()
-        self.search_scroll = self._scrolled(self.search_list)
+        self.search_list = make_listbox()
+        self.search_scroll = make_scrolled(self.search_list)
         adj = self.search_scroll.get_vadjustment()
         adj.connect("value-changed", self._on_search_scroll)
         box.append(self.search_scroll)
@@ -61,8 +71,8 @@ class SearchMixin:
             on_shuffle=lambda: self._play_detail(True),
         )
         detail.append(self.detail_header)
-        self.detail_list = self._listbox()
-        detail.append(self._scrolled(self.detail_list))
+        self.detail_list = make_listbox()
+        detail.append(make_scrolled(self.detail_list))
         self.search_detail_pages = Gtk.Stack()
         self.search_detail_pages.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
         self.search_detail_pages.add_named(detail, "tracks")
@@ -103,14 +113,14 @@ class SearchMixin:
         self._query = query
         if not query:
             self._results = None
-            self._clear(self.search_list)
+            clear_listbox(self.search_list)
             return
         self._search_timer = GLib.timeout_add(400, lambda: self._run_search(query))
 
     def _run_search(self, query):
         self._search_timer = 0
         self._shown = 18
-        self._loading(self.search_list)
+        show_loading(self.search_list)
         self.backend.search_filter(query, self._filter, self._set_results)
         return GLib.SOURCE_REMOVE
 
@@ -127,14 +137,14 @@ class SearchMixin:
                 self._render_results()
 
     def _render_results(self):
-        self._clear(self.search_list)
+        clear_listbox(self.search_list)
         res = self._results or []
         if not res:
             text = (
                 f'Nada encontrado para "{self._query}"'
                 if self._query else "Digite para buscar"
             )
-            self._empty(self.search_list, text)
+            show_empty(self.search_list, text)
             return
         kind = self._filter
         current = self.backend.current
@@ -210,7 +220,7 @@ class SearchMixin:
         self.detail_header.set_title(title)
         self.detail_header.set_subtitle("")
         self._detail_tracks = []
-        self._loading(self.detail_list)
+        show_loading(self.detail_list)
         if kind == "artist":
             self.backend.artist_tracks(browse_id, self._show_detail)
         else:
@@ -222,10 +232,10 @@ class SearchMixin:
 
     def _show_detail(self, tracks):
         self._detail_tracks = tracks
-        self._clear(self.detail_list)
+        clear_listbox(self.detail_list)
         if not tracks:
             self.detail_header.set_subtitle("")
-            self._empty(self.detail_list, "Nada encontrado")
+            show_empty(self.detail_list, "Nada encontrado")
             return
         self.detail_header.set_subtitle(f"{len(tracks)} músicas")
         current = self.backend.current
@@ -379,7 +389,7 @@ class SearchMixin:
     def _queue_loading(self):
         """Garante a aba Fila construída antes de mexer nos widgets dela."""
         self._ensure_page("queue")
-        self._loading(self.queue_list)
+        show_loading(self.queue_list)
         if not self._expanded:
             self.set_expanded(True, tab="queue")
         else:

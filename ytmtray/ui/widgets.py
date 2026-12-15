@@ -7,6 +7,50 @@ from gi.repository import Gdk, Gtk, Pango
 from .common import _click, _fmt, _square_cover
 
 
+def make_listbox() -> Gtk.ListBox:
+    lb = Gtk.ListBox()
+    lb.add_css_class("boxed-list")
+    lb.set_selection_mode(Gtk.SelectionMode.NONE)
+    return lb
+
+
+def make_scrolled(child: Gtk.Widget) -> Gtk.ScrolledWindow:
+    sw = Gtk.ScrolledWindow()
+    sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
+    sw.set_vexpand(True)
+    sw.set_child(child)
+    return sw
+
+
+def clear_listbox(listbox: Gtk.ListBox):
+    while (child := listbox.get_first_child()) is not None:
+        listbox.remove(child)
+
+
+def show_loading(listbox: Gtk.ListBox):
+    clear_listbox(listbox)
+    row = Gtk.ListBoxRow()
+    row.set_activatable(False)
+    spinner = Gtk.Spinner()
+    spinner.start()
+    for side, value in (("top", 18), ("bottom", 18)):
+        getattr(spinner, f"set_margin_{side}")(value)
+    row.set_child(spinner)
+    listbox.append(row)
+
+
+def show_empty(listbox: Gtk.ListBox, text: str):
+    row = Gtk.ListBoxRow()
+    lab = Gtk.Label(label=text)
+    lab.add_css_class("dim")
+    lab.set_wrap(True)
+    lab.set_justify(Gtk.Justification.CENTER)
+    for side, value in (("top", 14), ("bottom", 14)):
+        getattr(lab, f"set_margin_{side}")(value)
+    row.set_child(lab)
+    listbox.append(row)
+
+
 class CoverImage(Gtk.Overlay):
     """Capa quadrada com tamanho travado e ícone placeholder centralizado.
 
