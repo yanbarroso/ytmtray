@@ -10,9 +10,9 @@ decisões estruturais vão para [`docs/adr/`](./docs/adr/).
 | Fase | Itens | Foco | Status |
 |---|---|---|---|
 | 0 — Correções e base | R0–R3 | Fila/ordem, concorrência do backend, pool de threads, escrita atômica | R0–R3 feitos |
-| 1 — Consumo e UX | R4–R7, R12 | Polling ocioso, detalhe único, shuffle com cache, capas na busca, BMS | R4, R6, R12 feitos |
-| 2 — Arquitetura | R8–R10 | Fatiar `Backend`, trocar mixins por componentes, remover duplicações | pendente |
-| 3 — Ferramental | R11 | `pyproject.toml`, `ruff`, `pytest`, testes divididos | pendente (ferramentas instaladas) |
+| 1 — Consumo e UX | R4–R7, R10 (parte), R12 | Polling ocioso, detalhe único, shuffle com cache, capas na busca, BMS, limpezas | R4–R6, R10, R12 feitos; falta R7 |
+| 2 — Arquitetura | R8–R9 | Fatiar `Backend`, trocar mixins por componentes | pendente |
+| 3 — Ferramental | R11 | `pyproject.toml`, `ruff`, `pytest`, testes divididos | feito |
 
 Convenções: cada item termina com testes passando (`./.venv/bin/python -m unittest discover -s tests -q`)
 e um commit próprio (ou um por sub-etapa quando indicado).
@@ -20,9 +20,15 @@ e um commit próprio (ou um por sub-etapa quando indicado).
 ## Decisões tomadas (2026-12-15)
 
 - **Escopo desta rodada:** R0 (bug da fila), R1, R2, R3, R4, R6 e R12 (BMS).
-- **R5:** quando for feito, extrair `PlaylistDetail` como widget reutilizável
+- **R5:** extrair `PlaylistDetail` como widget reutilizável
   (`ytmtray/ui/playlist_detail.py`), usado pela aba Playlists e pela busca; só
-  para playlists, artista/álbum continuam no detalhe da busca.
+  para playlists, artista/álbum continuam no detalhe da busca. Feito em rodada
+  seguinte, junto do R10.
+- **R10:** feito junto do R5 — `DiskCoverCache`, remoção de `_open_playlist` e
+  da margem inicial do card, área de clique do seek (24 px com margens
+  negativas, visual idêntico), constantes documentadas onde usadas. Desvio
+  consciente: a poda por `mtime` continua na thread principal (glob + poucos
+  unlinks, custo desprezível) em vez de ir para o pool `io`.
 - **R12 (BMS):** o popup deixa de gravar `dynamic-opacity`, `static-blur` e
   `corner-radius`; só garante a própria entrada na `whitelist` e lê o estado. O
   README documenta os gsettings necessários.
@@ -175,17 +181,25 @@ tocando — coberto pelo intervalo 500 ms no estado `playing`.
 
 ---
 
-### R5 — Detalhe único de playlist (Buscar ≡ Playlists)
+### R5 — Detalhe único de playlist (Buscar ≡ Playlists) (feito)
 
-**Onde:** `ytmtray/ui/search.py` (`_open_detail`/`_show_detail`, `_detail_*`),
-`ytmtray/ui/playlists.py` (`_open_playlist_detail` e detalhe paginado) e
-`ytmtray/backend.py::playlist_tracks` (trunca em 200).
+**Onde:** `ytmtray/ui/playlist_detail.py` (novo), `search.py`, `playlists.py`,
+`backend.py` (`playlist_tracks` removido).
 
 **Problema:** abrir playlist pela aba Buscar usa `Gtk.ListBox` sem reciclagem,
 sem filtro, sem ordenação e corta em 200 faixas; pela aba Playlists usa o
 detalhe completo (ListView reciclado, prefetch, filtro, sort).
 
-**Implementação (recomendada):** reaproveitar o detalhe de Playlists:
+**Implementação (feita):** `PlaylistDetail(Gtk.Box)` em
+`ytmtray/ui/playlist_detail.py` com os ajudantes `_PlItem`, `_PL_SORTS`,
+`_pl_sorted`, `_pl_filter` e todo o estado por instância (`_tracks`, `_view`,
+filtro, ordem, paginação). Recebe `backend`, `on_back`, `on_play`,
+`menu_builder` e `is_active()`. A aba Playlists instancia na subpágina
+`detail`; a busca instancia outro na subpágina `playlist` do detalhe e usa
+para `kind == "playlist"` (artista/álbum continuam no detalhe antigo).
+`backend.playlist_tracks` (truncado em 200, sem reciclagem) removido.
+`_play_loaded` continua no popup e entra como `on_play`; `_pl_shuffle`
+consulta `detail.view_if_open(pid)`.
 1. `search.py` deixa de montar detalhe de playlist próprio: ao clicar numa
    playlist vinda da busca, chamar `_open_playlist_detail(item)` do mixin de
    Playlists e abrir a subpágina de detalhe dentro do stack de busca? Ou
@@ -310,9 +324,9 @@ caso contrário adiar.
 
 ---
 
-### R10 — Limpezas e duplicações
+### R10 — Limpezas e duplicações (feito em `ec4baca`)
 
-**Itens:**
+**Itens (todos feitos):**
 1. **Helper de cache de capas em disco** (`DiskCoverCache(subdir, max_entries)`):
    unifica `playlists.py::_pl_cover_path/_pl_cover_bytes` (64 capas) e
    `player.py` (~32 capas), mantendo poda por `mtime` fora da thread principal

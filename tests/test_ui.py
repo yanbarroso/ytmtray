@@ -44,11 +44,11 @@ class UiWidgetsTest(unittest.TestCase):
             popup = Popup(None, b)
             popup.set_expanded(True, tab="library", animate=False)
             popup._open_playlist_detail({"id": "PL1", "title": "Grande"})
-            popup.pl_sort.set_selected(1)          # Título
-            popup.pl_desc_btn.set_active(True)     # Decrescente
+            popup.detail.sort.set_selected(1)          # Título
+            popup.detail.desc_btn.set_active(True)     # Decrescente
             titles = [
-                popup.pl_store.get_item(i).track.title
-                for i in range(popup.pl_store.get_n_items())
+                popup.detail.store.get_item(i).track.title
+                for i in range(popup.detail.store.get_n_items())
             ]
 
         # sort precisa ordenar o conjunto inteiro numa única chamada ao backend
@@ -56,10 +56,10 @@ class UiWidgetsTest(unittest.TestCase):
         self.assertEqual(len(titles), 250)
         self.assertEqual(titles[0], "Faixa 249")
         self.assertEqual(titles[-1], "Faixa 000")
-        self.assertEqual(popup._pl_view[0].title, "Faixa 249")
+        self.assertEqual(popup.detail.view[0].title, "Faixa 249")
         # terminou de carregar: não fica "N de total" (total da API conta faixas
         # indisponíveis, então o número final pode ser menor)
-        self.assertEqual(popup.pl_detail_header.get_subtitle(), "250 músicas")
+        self.assertEqual(popup.detail.header.get_subtitle(), "250 músicas")
 
     def test_detalhe_carrega_tudo_sozinho_e_filtra(self):
         import gi
@@ -93,25 +93,72 @@ class UiWidgetsTest(unittest.TestCase):
             popup._open_playlist_detail({"id": "PL1", "title": "Grande"})
 
             self.assertEqual(offsets, [0, 100, 200])
-            self.assertEqual(popup.pl_store.get_n_items(), 250)
-            self.assertEqual(popup.pl_detail_header.get_subtitle(), "250 músicas")
+            self.assertEqual(popup.detail.store.get_n_items(), 250)
+            self.assertEqual(popup.detail.header.get_subtitle(), "250 músicas")
 
             # busca é local: filtra sem chamar a API de novo
-            popup.pl_track_filter.set_text("Faixa 24")
-            popup._pl_filter_changed()
+            popup.detail.track_filter.set_text("Faixa 24")
+            popup.detail._filter_changed()
             self.assertEqual(offsets, [0, 100, 200])
-            self.assertEqual(popup.pl_store.get_n_items(), 10)
-            self.assertEqual(popup.pl_detail_header.get_subtitle(), "10 de 250")
+            self.assertEqual(popup.detail.store.get_n_items(), 10)
+            self.assertEqual(popup.detail.header.get_subtitle(), "10 de 250")
 
-            popup.pl_track_filter.set_text("zzz")
-            popup._pl_filter_changed()
-            self.assertEqual(popup.pl_store.get_n_items(), 0)
-            self.assertEqual(popup.pl_detail_header.get_subtitle(), "Nada encontrado")
+            popup.detail.track_filter.set_text("zzz")
+            popup.detail._filter_changed()
+            self.assertEqual(popup.detail.store.get_n_items(), 0)
+            self.assertEqual(popup.detail.header.get_subtitle(), "Nada encontrado")
 
             # limpar a busca volta ao conjunto inteiro
-            popup.pl_track_filter.set_text("")
-            popup._pl_filter_changed()
-            self.assertEqual(popup.pl_store.get_n_items(), 250)
+            popup.detail.track_filter.set_text("")
+            popup.detail._filter_changed()
+            self.assertEqual(popup.detail.store.get_n_items(), 250)
+
+    def test_playlist_da_busca_usa_o_mesmo_detalhe_reciclado(self):
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gtk
+
+        if not Gtk.init_check():
+            self.skipTest("sem display gráfico")
+
+        from ytmtray.ui import Popup
+
+        tracks = [Track(f"v{i}", f"Faixa {i:03d}", "Art", duration=i) for i in range(250)]
+        offsets = []
+
+        def fake_page(_self, _pid, offset, limit, cb):
+            offsets.append((_pid, offset))
+            chunk = tracks[offset:offset + limit]
+            cb({
+                "tracks": chunk,
+                "total": len(tracks),
+                "has_more": offset + limit < len(tracks),
+            })
+
+        b = Backend()
+        b.check_auth = lambda _cb: None
+        with mock.patch.object(Backend, "playlist_page", fake_page):
+            popup = Popup(None, b)
+            popup.set_expanded(True, tab="search", animate=False)
+            popup._open_detail("playlist", "PL9", "Da Busca")
+
+            self.assertEqual(
+                popup.search_detail_pages.get_visible_child_name(), "playlist")
+            self.assertEqual(popup.search_detail.store.get_n_items(), 250)
+            self.assertEqual(
+                popup.search_detail.header.get_subtitle(), "250 músicas")
+            self.assertEqual([p for p, _ in offsets], ["PL9"] * 3)
+            # instância própria, separada da aba Playlists
+            popup._ensure_page("library")
+            self.assertIsNot(popup.search_detail, popup.detail)
+
+            # artista continua no caminho antigo (sem paginação)
+            b.artist_tracks = lambda bid, cb: cb([Track("a", "t")])
+            popup._open_detail("artist", "C1", "Artista")
+            self.assertEqual(
+                popup.search_detail_pages.get_visible_child_name(), "tracks")
+            self.assertEqual(len(popup._detail_tracks), 1)
 
     def test_busca_avisa_enquanto_o_resto_carrega(self):
         import gi
@@ -142,17 +189,17 @@ class UiWidgetsTest(unittest.TestCase):
             self.assertEqual(len(pend), 1)
 
             # busca numa faixa que ainda não chegou: precisa avisar
-            popup.pl_track_filter.set_text("Faixa 24")
-            popup._pl_filter_changed()
-            self.assertEqual(popup.pl_store.get_n_items(), 0)
+            popup.detail.track_filter.set_text("Faixa 24")
+            popup.detail._filter_changed()
+            self.assertEqual(popup.detail.store.get_n_items(), 0)
             self.assertEqual(
-                popup.pl_detail_header.get_subtitle(), "Buscando… 100 de 250")
-            self.assertTrue(popup.pl_filter_spin.get_visible())
+                popup.detail.header.get_subtitle(), "Buscando… 100 de 250")
+            self.assertTrue(popup.detail.filter_spin.get_visible())
 
             pend[0]({"tracks": tracks[100:], "total": 250, "has_more": False})
             self.assertEqual(
-                popup.pl_detail_header.get_subtitle(), "10 de 250")
-            self.assertFalse(popup.pl_filter_spin.get_visible())
+                popup.detail.header.get_subtitle(), "10 de 250")
+            self.assertFalse(popup.detail.filter_spin.get_visible())
 
     def test_hover_tem_debounce_e_so_o_ultimo_prefetca(self):
         import gi

@@ -19,7 +19,7 @@ class PlaylistSortTest(unittest.TestCase):
     """Ordenação das faixas no detalhe da playlist."""
 
     def setUp(self):
-        from ytmtray.ui.playlists import _pl_filter, _pl_sorted
+        from ytmtray.ui.playlist_detail import _pl_filter, _pl_sorted
 
         self.sort = _pl_sorted
         self.filter = _pl_filter

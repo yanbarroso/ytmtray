@@ -513,13 +513,6 @@ class Backend(GObject.Object):
 
         self._async(work, done=done)
 
-    def playlist_tracks(self, playlist_id, done):
-        def work():
-            pl = self._ensure_yt().get_playlist(playlist_id, limit=200)
-            return [_track_from_api(t) for t in pl.get("tracks", []) if t.get("videoId")]
-
-        self._async(work, done=done)
-
     # ---------- playlists (aba nova) ----------
 
     def playlists_cached(self) -> list[dict]:

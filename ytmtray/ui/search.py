@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from gi.repository import GLib, Gtk
 
+from .playlist_detail import PlaylistDetail
 from .widgets import CollectionRow, DetailHeader, TrackRow, wrap_row
 
 
@@ -49,7 +50,21 @@ class SearchMixin:
         detail.append(self.detail_header)
         self.detail_list = self._listbox()
         detail.append(self._scrolled(self.detail_list))
-        self.search_stack.add_named(detail, "detail")
+        self.search_detail_pages = Gtk.Stack()
+        self.search_detail_pages.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
+        self.search_detail_pages.add_named(detail, "tracks")
+        self.search_detail = PlaylistDetail(
+            self.backend,
+            on_back=self._search_detail_back,
+            on_play=self._play_loaded,
+            menu_builder=self._track_menu_body,
+            is_active=lambda: (
+                self.search_stack.get_visible_child_name() == "detail"
+                and self.search_detail_pages.get_visible_child_name() == "playlist"
+            ),
+        )
+        self.search_detail_pages.add_named(self.search_detail, "playlist")
+        self.search_stack.add_named(self.search_detail_pages, "detail")
         self._detail_tracks = []
 
         return self.search_stack
@@ -142,19 +157,26 @@ class SearchMixin:
     def _open_detail(self, kind, browse_id, title):
         self._ensure_page("search")
         self.stack.set_visible_child_name("search")
-        self.detail_header.set_title(title)
-        self.detail_header.set_subtitle("")
         self._detail_kind = kind
         self._detail_id = browse_id
-        self._detail_tracks = []
         self.search_stack.set_visible_child_name("detail")
+        if kind == "playlist":
+            self.search_detail_pages.set_visible_child_name("playlist")
+            self.search_detail.open({"id": browse_id, "title": title})
+            return
+        self.search_detail_pages.set_visible_child_name("tracks")
+        self.detail_header.set_title(title)
+        self.detail_header.set_subtitle("")
+        self._detail_tracks = []
         self._loading(self.detail_list)
         if kind == "artist":
             self.backend.artist_tracks(browse_id, self._show_detail)
-        elif kind == "album":
-            self.backend.album_tracks(browse_id, self._show_detail)
         else:
-            self.backend.playlist_tracks(browse_id, self._show_detail)
+            self.backend.album_tracks(browse_id, self._show_detail)
+
+    def _search_detail_back(self):
+        self.backend.pin_playlist(None)
+        self.search_stack.set_visible_child_name("results")
 
     def _show_detail(self, tracks):
         self._detail_tracks = tracks
