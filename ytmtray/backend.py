@@ -604,6 +604,14 @@ class Backend(GObject.Object):
             self._playlist_state.clear()
             self._state_order.clear()
 
+    def playlist_cached_tracks(self, pid: str) -> list | None:
+        """Faixas do cache de sessão, se a playlist inteira já foi baixada."""
+        with self._prefetch_lock:
+            st = self._playlist_state.get(pid)
+            if st is not None and st["done"] and st["tracks"]:
+                return list(st["tracks"])
+        return None
+
     def pin_playlist(self, pid: str | None):
         """Playlist aberta no detalhe fica protegida do despejo do LRU."""
         with self._prefetch_lock:

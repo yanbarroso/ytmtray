@@ -416,7 +416,13 @@ class PlaylistsMixin:
         if current and current.get("id") == pid and self._pl_view:
             self._play_loaded(self._pl_view, True)
             return
-        # shortcut: embaralha só as primeiras 100; upgrade se o backend ganhar fila completa
+        # com a playlist inteira no cache de sessão (prefetch), embaralha tudo
+        cached = self.backend.playlist_cached_tracks(pid)
+        if cached:
+            self._play_loaded(cached, True)
+            return
+        # shortcut: sem cache, embaralha só as primeiras 100; upgrade se o
+        # backend ganhar fila completa para playlists não carregadas
         self.backend.playlist_page(
             pid, 0, 100,
             lambda res: self._play_loaded(res.get("tracks") or [], True),

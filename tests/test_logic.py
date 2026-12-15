@@ -1075,6 +1075,61 @@ class PollingTest(unittest.TestCase):
         self.assertEqual(popup._tick_id, 0)
 
 
+class ShuffleCacheTest(unittest.TestCase):
+    def test_playlist_cached_tracks_so_quando_completa(self):
+        b = Backend()
+        b._playlist_state["P"] = {"tracks": [Track("a", "a")], "done": False}
+        self.assertIsNone(b.playlist_cached_tracks("P"))
+        b._playlist_state["P"] = {"tracks": [Track("a", "a")], "done": True}
+        self.assertEqual([t.video_id for t in b.playlist_cached_tracks("P")], ["a"])
+        self.assertIsNone(b.playlist_cached_tracks("outra"))
+
+    def test_shuffle_usa_cache_completo_quando_existe(self):
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gtk
+
+        if not Gtk.init_check():
+            self.skipTest("sem display gráfico")
+
+        from ytmtray.ui import Popup
+
+        b = Backend()
+        b.check_auth = lambda _cb: None
+        b._playlist_state["P"] = {
+            "tracks": [Track(f"v{i}", f"t{i}") for i in range(5)],
+            "done": True,
+        }
+        popup = Popup(None, b)
+        tocadas = []
+        popup._play_loaded = lambda tracks, shuffle=False: tocadas.append(
+            ([t.title for t in tracks], shuffle))
+        popup._pl_shuffle({"id": "P", "title": "Grande"})
+        self.assertEqual(len(tocadas), 1)
+        self.assertEqual(len(tocadas[0][0]), 5)
+        self.assertTrue(tocadas[0][1])
+
+    def test_shuffle_sem_cache_pede_100(self):
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gtk
+
+        if not Gtk.init_check():
+            self.skipTest("sem display gráfico")
+
+        from ytmtray.ui import Popup
+
+        b = Backend()
+        b.check_auth = lambda _cb: None
+        pedidos = []
+        b.playlist_page = lambda pid, offset, limit, cb: pedidos.append((pid, offset, limit))
+        popup = Popup(None, b)
+        popup._pl_shuffle({"id": "P", "title": "Grande"})
+        self.assertEqual(pedidos, [("P", 0, 100)])
+
+
 class BlurFallbackTest(unittest.TestCase):
     """O popup fica opaco quando o Blur my Shell pausa o blur no modo economia."""
 
