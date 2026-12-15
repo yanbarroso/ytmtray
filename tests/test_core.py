@@ -141,6 +141,31 @@ class ThreadPoolTest(unittest.TestCase):
         self.assertEqual(sorted(out), [("a", b"img"), ("b", b"img")])
 
 
+class DiskCoverCacheTest(unittest.TestCase):
+    def test_grava_le_e_poda_as_mais_antigas(self):
+        import time
+
+        from ytmtray.storage import DiskCoverCache
+
+        with tempfile.TemporaryDirectory() as d:
+            cache = DiskCoverCache(d, "cover-*.img", 2)
+            self.assertIsNone(cache.load("cover-a.img"))
+            self.assertEqual(cache.store("cover-a.img", b"a"), os.path.join(d, "cover-a.img"))
+            time.sleep(0.02)
+            cache.store("cover-b.img", b"b")
+            time.sleep(0.02)
+            cache.store("cover-c.img", b"c")
+            self.assertEqual(sorted(os.listdir(d)), ["cover-b.img", "cover-c.img"])
+            self.assertEqual(cache.load("cover-b.img"), b"b")
+
+    def test_falha_de_io_vira_none(self):
+        from ytmtray.storage import DiskCoverCache
+
+        cache = DiskCoverCache("/proc/nao-existe/ytmtray", "cover-*.img", 2)
+        self.assertIsNone(cache.store("cover-a.img", b"a"))
+        self.assertIsNone(cache.load("cover-a.img"))
+
+
 class AtomicWriteTest(unittest.TestCase):
     def test_grava_json_criando_diretorio_e_permissao(self):
         import json

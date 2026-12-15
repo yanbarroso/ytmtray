@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import glob
 import os
 import subprocess
 import sys
@@ -10,6 +9,7 @@ import unicodedata
 
 from gi.repository import Gio, GLib, GObject, Gtk
 
+from ..storage import DiskCoverCache
 from .widgets import CollectionRow, DetailHeader, TrackRow, wrap_row
 
 
@@ -372,16 +372,9 @@ class PlaylistsMixin:
             on_shuffle=lambda it=item: self._pl_shuffle(it),
         )
         # disco antes da rede; só linhas renderizadas baixam capa
-        path = self._pl_cover_path(pid)
-        data = None
-        if os.path.exists(path):
-            try:
-                with open(path, "rb") as fh:
-                    data = fh.read()
-            except OSError:
-                data = None
+        data = self._pl_covers().load(f"pl-{pid}.img")
         if data:
-            self._pl_cover_bytes(card.cover, data, pid, save=False)
+            card.cover.set_bytes(data)
         elif item.get("cover"):
             token = self._pl_render_token
             self.backend.fetch_bytes(
@@ -437,34 +430,19 @@ class PlaylistsMixin:
 
     # ---------- capas ----------
 
-    def _pl_cover_path(self, pid):
-        return os.path.join(
-            GLib.get_user_cache_dir(), "ytmtray", "playlist-covers", f"pl-{pid}.img"
+    def _pl_covers(self):
+        return DiskCoverCache(
+            os.path.join(GLib.get_user_cache_dir(), "ytmtray", "playlist-covers"),
+            "pl-*.img",
+            64,
         )
 
     def _pl_cover_ready(self, data, pid, pic, token):
         # re-renderizou a lista enquanto baixava: descarta
         if token != getattr(self, "_pl_render_token", 0) or not data:
             return
-        self._pl_cover_bytes(pic, data, pid, save=True)
-
-    def _pl_cover_bytes(self, cover, data, pid, save):
-        if not cover.set_bytes(data):
-            return
-        if not save:
-            return
-        try:
-            path = self._pl_cover_path(pid)
-            folder = os.path.dirname(path)
-            os.makedirs(folder, exist_ok=True)
-            with open(path, "wb") as fh:
-                fh.write(data)
-            # poda por mtime: mantém as 64 capas mais recentes
-            covers = sorted(glob.glob(os.path.join(folder, "pl-*.img")), key=os.path.getmtime)
-            for old in covers[:-64]:
-                os.unlink(old)
-        except Exception:
-            pass
+        if pic.set_bytes(data):
+            self._pl_covers().store(f"pl-{pid}.img", data)
 
     # ---------- detalhe paginado ----------
 

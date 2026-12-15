@@ -55,7 +55,11 @@ scale.player-seek trough {
   border-radius: 2px;
 }
 scale.player-seek {
-  min-height: 14px;
+  /* área de clique alta (24px) com margens negativas: o visual continua
+     colado nos tempos, mas acertar o seek fica mais fácil */
+  min-height: 24px;
+  margin-top: -5px;
+  margin-bottom: -5px;
   padding: 0;
 }
 scale.player-seek slider {

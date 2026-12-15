@@ -297,12 +297,6 @@ class SearchMixin:
         else:
             self.stack.set_visible_child_name("queue")
 
-    def _open_playlist(self, pid, shuffle=False):
-        self._queue_loading()
-        self.backend.playlist_tracks(
-            pid, lambda tracks: self._play_loaded(tracks, shuffle)
-        )
-
     def _play_loaded(self, tracks, shuffle=False):
         if not tracks:
             self._show_error("Nada para tocar")

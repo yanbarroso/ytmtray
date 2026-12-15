@@ -84,8 +84,8 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
 
         card = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         card.add_css_class("popup-card")
-        for side, value in (("top", 12), ("bottom", 12), ("start", 12), ("end", 12)):
-            getattr(card, f"set_margin_{side}")(value)
+        # margens zeradas: _apply_blur_shell ancora a janela e zera de novo nos
+        # dois estados (com e sem blur); qualquer inset vira vão entre card e tray
         self.set_child(card)
 
         # Gtk.Box não aplica padding de CSS: o inset interno vem de margens

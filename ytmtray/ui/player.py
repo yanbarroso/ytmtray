@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import glob
 import os
 import time
 
 from gi.repository import Gdk, GLib, Gtk, Pango
 
+from ..storage import DiskCoverCache
 from .common import _click, _fmt
 from .widgets import CoverImage
 
@@ -300,23 +300,19 @@ class PlayerMixin:
         if self._cover_for != video_id:
             return
         self.cover.set_bytes(data)
-        try:
-            cache = os.path.join(GLib.get_user_cache_dir(), "ytmtray")
-            os.makedirs(cache, exist_ok=True)
-            # nome por faixa: artUrl igual em toda faixa nao recarrega a capa
-            # no indicador do painel (que compara a URL)
-            path = os.path.join(cache, f"cover-{video_id}.img")
-            with open(path, "wb") as fh:
-                fh.write(data)
-            # cache sem poda cresce ~100 MB/mes; mantem as 32 mais recentes
-            covers = sorted(
-                glob.glob(os.path.join(cache, "cover-*.img")), key=os.path.getmtime
+        # nome por faixa: artUrl igual em toda faixa nao recarrega a capa
+        # no indicador do painel (que compara a URL)
+        cache = DiskCoverCache(
+            os.path.join(GLib.get_user_cache_dir(), "ytmtray"), "cover-*.img", 32
+        )
+        path = cache.store(f"cover-{video_id}.img", data)
+        if path is not None:
+            uri = (
+                GLib.filename_to_uri(path, None)
+                if hasattr(GLib, "filename_to_uri")
+                else "file://" + path
             )
-            for old in covers[:-32]:
-                os.unlink(old)
-            self.backend.set_art(GLib.filename_to_uri(path, None) if hasattr(GLib, "filename_to_uri") else "file://" + path)
-        except Exception:
-            pass
+            self.backend.set_art(uri)
 
     def _on_seek(self, scale, scroll, value):
         if self.backend.duration > 0:
