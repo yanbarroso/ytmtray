@@ -11,7 +11,8 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from gi.repository import GLib
 
 from ytmtray.auth import _cookie_header, _from_curl
-from ytmtray.backend import Backend, _track_from_api
+from ytmtray.backend import Backend
+from ytmtray.core.ytm import _track_from_api
 from ytmtray.main import _split_args
 
 

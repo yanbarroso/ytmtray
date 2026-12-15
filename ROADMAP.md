@@ -11,7 +11,7 @@ decisões estruturais vão para [`docs/adr/`](./docs/adr/).
 |---|---|---|---|
 | 0 — Correções e base | R0–R3 | Fila/ordem, concorrência do backend, pool de threads, escrita atômica | R0–R3 feitos |
 | 1 — Consumo e UX | R4–R7, R10 (parte), R12 | Polling ocioso, detalhe único, shuffle com cache, capas na busca, BMS, limpezas | R4–R6, R10, R12 feitos; falta R7 |
-| 2 — Arquitetura | R8–R9 | Fatiar `Backend`, trocar mixins por componentes | pendente |
+| 2 — Arquitetura | R8–R9 | Fatiar `Backend`, trocar mixins por componentes | R8 feito; falta R9 |
 | 3 — Ferramental | R11 | `pyproject.toml`, `ruff`, `pytest`, testes divididos | feito |
 
 Convenções: cada item termina com testes passando (`./.venv/bin/python -m unittest discover -s tests -q`)
@@ -269,9 +269,9 @@ headless com mock de `fetch_bytes` conferindo `card.cover`.
 
 ## Fase 2 — Arquitetura
 
-### R8 — Fatiar `Backend` em colaboradores (mantendo fachada)
+### R8 — Fatiar `Backend` em colaboradores (mantendo fachada) (feito)
 
-**Onde:** `ytmtray/backend.py` (1.271 linhas).
+**Onde:** `ytmtray/backend.py` (1.271 → ~670 linhas), `ytmtray/core/` novo.
 
 **Problema:** quatro responsabilidades: `ytmusicapi` (busca, playlists,
 paginação/prefetch, cache), resolução de stream (`yt-dlp`, `_inflight`, cache
@@ -292,8 +292,19 @@ TTL), mixer (`_StreamVolume` via `ctypes`/`libgvc`) e fila/mpv.
    colaboradores via callbacks injetados, sem misturar `GObject` neles.
 4. Fazer em 3 commits pequenos (mixer, streams, ytm), rodando a suíte em cada.
 
-**Testes:** os 56 atuais devem passar sem alterações; adicionar testes
-unitários diretos para `StreamResolver` (singleflight) e `YtmLibrary` (LRU).
+**Testes:** suíte verde a cada fatia (76 testes nos dois runners); mocks que
+cutucavam privados (`_ensure_yt`, `_fetch_playlist_page`, `_playlist_state`)
+migrados para a nova costura (`b.ytm.*`); `test_play_index_..._deduplica_resolve`
+agora fixa o fake em `b.streams.resolve`.
+
+**Feito em 3 commits** (mixer, streams, ytm): `StreamVolume` (ex-`_StreamVolume`),
+`StreamResolver` (yt-dlp em subprocesso, singleflight, TTL) e `YtmLibrary`
+(`ensure_yt` com `_LockedYT`, busca, `playlist_page` + estado único/LRU/prefetch,
+likes, `watch_playlist_tracks`, `get_song`, `add_playlist_items`, `rate_song`).
+`Track` mora em `core.ytm` e é re-exportado por `backend` (imports existentes
+continuam valendo). `library_playlists` removido (sem chamador). Desvio do
+plano: mocks de privados precisaram mudar de costura — inevitável ao mover o
+estado; documentado aqui.
 
 **Risco:** médio; é refactor mecânico, mas a paginação tem detalhes (estado
 único, `pending`, fallback). Fazer por último na fase 2.
@@ -375,11 +386,30 @@ caso contrário adiar.
 
 ## Ordem sugerida de execução
 
-1. **Rodada 1:** R1, R2, R3, R4, R6 — correções e ganhos rápidos, baixo risco.
-2. **Rodada 2:** R5 (detalhe único) + R10.
-3. **Rodada 3:** R8 (fatiar backend).
+1. **Rodada 1:** R1, R2, R3, R4, R6 — correções e ganhos rápidos, baixo risco. ✅
+2. **Rodada 2:** R5 (detalhe único) + R10. ✅
+3. **Rodada 3:** R8 (fatiar backend). ✅
 4. **Rodada 4:** R9 (componentes por aba) — o maior, fazer por último.
-5. **Rodada 5:** R7, R11 e itens que sobrarem.
+5. **Rodada 5:** R7, R11 e itens que sobrarem. ✅ (R7 e R11 feitos junto da rodada 3)
+
+## Backlog (fora do roadmap, pedido do usuário em 2026-12-15)
+
+### R13 — Embaralhar inteligente (smart shuffle)
+
+Copiar os players grandes: aleatoriedade que não é aleatória — faixas da fila
+que ainda não tocaram têm prioridade sobre as já tocadas.
+
+**Desenho (a validar antes de implementar):**
+- Histórico por fila: `set` de `video_id`s já iniciados na geração atual da fila;
+  zera em `set_queue`/`play_radio`/`clear_queue` (fila nova = histórico novo).
+- `_next_index` com shuffle: sorteia só entre os ainda não tocados; quando todos
+  já tocaram, reseta e sorteia de novo (ciclo "ouvir tudo antes de repetir").
+- Marcar como tocado no `_play_index` (faixa que começou de verdade); decidir
+  com o usuário se pular manualmente conta como "ouvida".
+- `repeat one` continua repetindo a atual; `repeat all` + shuffle respeita o ciclo.
+- Só sessão, sem disco.
+- Teste: avançar N vezes com shuffle numa fila de N e conferir que ninguém
+  repetiu antes de esgotar.
 
 ## Critérios de aceite gerais
 

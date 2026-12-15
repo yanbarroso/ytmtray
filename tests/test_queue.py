@@ -109,7 +109,7 @@ class QueueLogicTest(unittest.TestCase):
     def test_like_falha_chama_done_false(self):
         def boom():
             raise RuntimeError("sem login")
-        self.b._ensure_yt = boom
+        self.b.ytm.ensure_yt = boom
         results = []
 
         def done(ok):
@@ -214,7 +214,7 @@ class QueueOrderTest(unittest.TestCase):
                     {"videoId": "r2", "title": "r2"},
                 ]}
 
-        b._ensure_yt = lambda: _YT()
+        b.ytm.ensure_yt = lambda: _YT()
         b.play_radio(Track("v0", "t0"))
         self.assertTrue(started.wait(timeout=1))
         # o usuário mexe na fila antes de a rádio chegar

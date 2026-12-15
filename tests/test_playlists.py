@@ -11,8 +11,9 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 from tests._helpers import _run_once
-from ytmtray import backend as backend_mod
-from ytmtray.backend import Backend, Track, _playlist_info
+from ytmtray.backend import Backend, Track
+from ytmtray.core import ytm as ytm_mod
+from ytmtray.core.ytm import _playlist_info
 
 
 class PlaylistSortTest(unittest.TestCase):
@@ -133,13 +134,13 @@ class _FakeLibraryYT:
 class PlaylistCacheTest(unittest.TestCase):
     def setUp(self):
         self.b = Backend()
-        self.b._ensure_yt = lambda: _FakeLibraryYT()
+        self.b.ytm.ensure_yt = lambda: _FakeLibraryYT()
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.cache = os.path.join(self.tmp.name, "playlists.json")
         patches = [
-            mock.patch.object(backend_mod, "CACHE_DIR", self.tmp.name),
-            mock.patch.object(backend_mod, "PLAYLISTS_CACHE", self.cache),
+            mock.patch.object(ytm_mod, "CACHE_DIR", self.tmp.name),
+            mock.patch.object(ytm_mod, "PLAYLISTS_CACHE", self.cache),
         ]
         for patcher in patches:
             patcher.start()
@@ -181,9 +182,9 @@ class _FakePlaylistPages:
 class PlaylistPageTest(unittest.TestCase):
     def setUp(self):
         self.b = Backend()
-        self.b._ensure_yt = lambda: object()
+        self.b.ytm.ensure_yt = lambda: object()
         self.pages = _FakePlaylistPages()
-        self.b._fetch_playlist_page = self.pages
+        self.b.ytm._fetch_playlist_page = self.pages
 
     def page(self, offset, limit, pid="P"):
         return _run_once(
@@ -221,29 +222,29 @@ class PlaylistPageTest(unittest.TestCase):
 
     def test_cancel_prefetch_solta_a_memoria(self):
         self.page(0, 100)
-        self.assertIn("P", self.b._playlist_state)
+        self.assertIn("P", self.b.ytm._playlist_state)
 
         self.b.cancel_prefetch()
-        self.assertNotIn("P", self.b._playlist_state)
+        self.assertNotIn("P", self.b.ytm._playlist_state)
         self.page(0, 1)
         self.assertEqual(len(self.pages.calls), 4)  # voltou para a rede
 
     def test_prefetch_baixa_a_playlist_inteira(self):
         self.b.prefetch_playlist("P")
         for _ in range(200):
-            if self.b._playlist_state.get("P", {}).get("done"):
+            if self.b.ytm._playlist_state.get("P", {}).get("done"):
                 break
             time.sleep(0.01)
-        entry = self.b._playlist_state.get("P") or {}
+        entry = self.b.ytm._playlist_state.get("P") or {}
         self.assertTrue(entry.get("done"))
         self.assertEqual(
             [t.video_id for t in entry["tracks"]], ["a", "b", "c", "d", "e"])
 
     def test_abort_prefetch_no_meio_nao_rebaixa(self):
         # prefetch baixa a 1ª página, aborta, e a UI continua da 2ª
-        self.b._playlist_page_sync("P", 0, 2, prefetch=True)
+        self.b.ytm._playlist_page_sync("P", 0, 2, prefetch=True)
         self.b.abort_prefetch()
-        self.b._playlist_page_fallback = mock.Mock(
+        self.b.ytm._playlist_page_fallback = mock.Mock(
             side_effect=AssertionError("nao deveria cair no fallback"))
 
         a = self.page(0, 2)
@@ -258,14 +259,14 @@ class PlaylistPageTest(unittest.TestCase):
     def test_teto_de_tres_playlists_no_cache(self):
         for pid in ("P1", "P2", "P3", "P4"):
             self.page(0, 1, pid=pid)
-        self.assertEqual(sorted(self.b._playlist_state), ["P2", "P3", "P4"])
+        self.assertEqual(sorted(self.b.ytm._playlist_state), ["P2", "P3", "P4"])
 
     def test_lru_nao_descarta_playlist_fixada(self):
         self.b.pin_playlist("P1")
         for pid in ("P1", "P2", "P3", "P4"):
             self.page(0, 1, pid=pid)
-        self.assertIn("P1", self.b._playlist_state)
-        self.assertNotIn("P2", self.b._playlist_state)
+        self.assertIn("P1", self.b.ytm._playlist_state)
+        self.assertNotIn("P2", self.b.ytm._playlist_state)
 
     def test_cached_page_le_sob_lock_da_playlist(self):
         self.page(0, 5)  # deixa o estado completo em memória
@@ -278,15 +279,15 @@ class PlaylistPageTest(unittest.TestCase):
             def __exit__(self, *_a):
                 eventos.append("exit")
 
-        self.b._lock_for = lambda _pid: _Ctx()
-        out = self.b._playlist_page_sync("P", 0, 2)
+        self.b.ytm._lock_for = lambda _pid: _Ctx()
+        out = self.b.ytm._playlist_page_sync("P", 0, 2)
         self.assertEqual([t.video_id for t in out["tracks"]], ["a", "b"])
         self.assertEqual(eventos, ["enter", "exit"])
 
     def test_ytmusicapi_usa_lock_de_sessao(self):
         import threading
 
-        from ytmtray.backend import _LockedYT
+        from ytmtray.core.ytm import _LockedYT
 
         lock = threading.RLock()
 
@@ -299,19 +300,19 @@ class PlaylistPageTest(unittest.TestCase):
         self.assertFalse(lock._is_owned())
 
     def test_hover_preempta_o_prefetch_em_curso(self):
-        self.b._playlist_page_sync("A", 0, 1, prefetch=True)
-        self.b._prefetch_current = "A"
-        gen = self.b._prefetch_gen
+        self.b.ytm._playlist_page_sync("A", 0, 1, prefetch=True)
+        self.b.ytm._prefetch_current = "A"
+        gen = self.b.ytm._prefetch_gen
         self.b.prefetch_playlist("B", priority=True)
-        self.assertEqual(self.b._prefetch_queue, ["B"])
-        self.assertEqual(self.b._prefetch_gen, gen + 1)
+        self.assertEqual(self.b.ytm._prefetch_queue, ["B"])
+        self.assertEqual(self.b.ytm._prefetch_gen, gen + 1)
 
     def test_prefetch_nao_rebaixa_playlist_pronta(self):
         self.page(0, 100)
         calls = len(self.pages.calls)
         self.b.prefetch_playlist("P")
         self.assertEqual(len(self.pages.calls), calls)
-        self.assertTrue(self.b._playlist_state["P"]["done"])
+        self.assertTrue(self.b.ytm._playlist_state["P"]["done"])
 
     def test_offset_menor_que_o_lote_nao_perde_faixas(self):
         first = self.page(0, 1)
@@ -337,7 +338,7 @@ class PlaylistPageTest(unittest.TestCase):
                 }
 
         yt = _YT()
-        self.b._ensure_yt = lambda: yt
+        self.b.ytm.ensure_yt = lambda: yt
         page = self.page(4, 3)
         self.assertEqual([t.video_id for t in page["tracks"]], ["4", "5", "6"])
         self.assertEqual(page["total"], 10)
@@ -348,9 +349,9 @@ class PlaylistPageTest(unittest.TestCase):
 class ShuffleCacheTest(unittest.TestCase):
     def test_playlist_cached_tracks_so_quando_completa(self):
         b = Backend()
-        b._playlist_state["P"] = {"tracks": [Track("a", "a")], "done": False}
+        b.ytm._playlist_state["P"] = {"tracks": [Track("a", "a")], "done": False}
         self.assertIsNone(b.playlist_cached_tracks("P"))
-        b._playlist_state["P"] = {"tracks": [Track("a", "a")], "done": True}
+        b.ytm._playlist_state["P"] = {"tracks": [Track("a", "a")], "done": True}
         self.assertEqual([t.video_id for t in b.playlist_cached_tracks("P")], ["a"])
         self.assertIsNone(b.playlist_cached_tracks("outra"))
 
@@ -367,7 +368,7 @@ class ShuffleCacheTest(unittest.TestCase):
 
         b = Backend()
         b.check_auth = lambda _cb: None
-        b._playlist_state["P"] = {
+        b.ytm._playlist_state["P"] = {
             "tracks": [Track(f"v{i}", f"t{i}") for i in range(5)],
             "done": True,
         }
