@@ -57,6 +57,7 @@ class Popup(Gtk.Window, SearchMixin, QueueMixin, PlaylistsMixin):
         self._shown = 18
         self._filter = "songs"
         self._query = ""
+        # estado da biblioteca (dono futuro: PlaylistsTab; ver R9)
         self._playlists = []
         self._playlists_loading = False
         self._applied_h = 0

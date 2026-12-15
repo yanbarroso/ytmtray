@@ -120,7 +120,7 @@ class PlaylistsMixin:
             return
         if hasattr(self, "auth_banner"):
             self.auth_banner.set_visible(False)
-        self._load_playlists()
+        self.ensure_loaded()
 
     def _reauth(self):
         """Roda o importador de cookies sem terminal e revalida o login."""
@@ -180,11 +180,11 @@ class PlaylistsMixin:
             self.backend.cancel_prefetch()
             return
         if self.backend.auth:
-            self._load_playlists(force=True)
+            self.ensure_loaded(force=True)
 
-    def _load_playlists(self, force=False):
+    def ensure_loaded(self, force=False):
         """Cache-first: renderiza o disco na hora e atualiza em segundo plano."""
-        if not self.backend.auth or self._playlists_loading:
+        if not self.backend.auth or self.playlists_loading:
             return
         items = getattr(self, "_playlist_items", [])
         if items and not force:
@@ -196,11 +196,11 @@ class PlaylistsMixin:
                 self._set_playlists(cached)
             else:
                 show_loading(self.playlist_list)
-        self._playlists_loading = True
+        self.playlists_loading = True
         self.backend.refresh_playlists(self._playlists_ready)
 
     def _playlists_ready(self, items):
-        self._playlists_loading = False
+        self.playlists_loading = False
         # refresh vazio com lista já cheia cheira a falha de rede: mantém a antiga
         if items or not getattr(self, "_playlist_items", []):
             self._set_playlists(list(items))
@@ -208,7 +208,7 @@ class PlaylistsMixin:
     def _set_playlists(self, items):
         self._playlist_items = sorted(items, key=_pl_order)
         # tuplas (title, pid, count) para o menu ⋯ em search.py
-        self._playlists = [
+        self.playlists = [
             (d.get("title", "?"), d.get("id", ""), str(d.get("count") or ""))
             for d in self._playlist_items
             if d.get("id")
@@ -331,7 +331,7 @@ class PlaylistsMixin:
             return
         if not getattr(self, "_playlist_items", []):
             show_loading(self.playlist_list)
-        self._load_playlists(force=True)
+        self.ensure_loaded(force=True)
 
     # ---------- capas ----------
 
