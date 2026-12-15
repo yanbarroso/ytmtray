@@ -1130,6 +1130,72 @@ class ShuffleCacheTest(unittest.TestCase):
         self.assertEqual(pedidos, [("P", 0, 100)])
 
 
+class BlurPrefsTest(unittest.TestCase):
+    def test_popup_nao_sobrescreve_preferencias_globais_do_bms(self):
+        from ytmtray.ui import popup as popup_mod
+
+        settings = mock.Mock()
+        settings.get_boolean.side_effect = lambda k: {
+            "blur": True,
+            "enable-all": False,
+        }[k]
+        settings.get_strv.return_value = ["dev.yan.ytmtray", "ytmtray"]
+        settings.get_int.return_value = 16
+        root = mock.Mock()
+        root.get_boolean.return_value = False
+
+        def fake_settings(name=popup_mod.BMS_SCHEMA):
+            return root if name == popup_mod.BMS_ROOT_SCHEMA else settings
+
+        backend = Backend()
+        backend.check_auth = lambda _cb: None
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gio, Gtk
+
+        app = Gtk.Application(application_id="dev.yan.blurprefs1",
+                              flags=Gio.ApplicationFlags.NON_UNIQUE)
+        app.register(None)
+        with mock.patch.object(popup_mod, "_blur_shell_settings", side_effect=fake_settings), \
+                mock.patch.object(popup_mod, "_power_saver_active", return_value=False):
+            popup = popup_mod.Popup(app, backend)
+        self.assertIn("popup-card-blur", popup.get_child().get_css_classes())
+        settings.set_boolean.assert_not_called()
+        settings.set_int.assert_not_called()
+        settings.set_strv.assert_not_called()
+
+    def test_popup_garante_whitelist_quando_falta(self):
+        from ytmtray.ui import popup as popup_mod
+
+        settings = mock.Mock()
+        settings.get_boolean.side_effect = lambda k: {
+            "blur": True,
+            "enable-all": False,
+        }[k]
+        settings.get_strv.return_value = []
+        root = mock.Mock()
+        root.get_boolean.return_value = False
+
+        def fake_settings(name=popup_mod.BMS_SCHEMA):
+            return root if name == popup_mod.BMS_ROOT_SCHEMA else settings
+
+        backend = Backend()
+        backend.check_auth = lambda _cb: None
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gio, Gtk
+
+        app = Gtk.Application(application_id="dev.yan.blurprefs2",
+                              flags=Gio.ApplicationFlags.NON_UNIQUE)
+        app.register(None)
+        with mock.patch.object(popup_mod, "_blur_shell_settings", side_effect=fake_settings):
+            popup_mod.Popup(app, backend)
+        settings.set_strv.assert_called_once_with(
+            "whitelist", ["dev.yan.ytmtray", "ytmtray"])
+
+
 class BlurFallbackTest(unittest.TestCase):
     """O popup fica opaco quando o Blur my Shell pausa o blur no modo economia."""
 

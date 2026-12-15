@@ -138,13 +138,28 @@ O app detecta o schema `org.gnome.shell.extensions.blur-my-shell.applications`:
 - `blur` ligado → popup translúcido e `dev.yan.ytmtray` (+ `ytmtray`) entram na
   `whitelist` automaticamente (se `enable-all` estiver desligado).
 
-Para ligar o blur de aplicações:
+O popup só grava a própria entrada na `whitelist`; as demais chaves são
+preferências globais do BMS e ficam como o usuário deixou. Para o blur do
+ytmtray aparecer, configure:
 
 ```sh
 D=~/.local/share/gnome-shell/extensions/blur-my-shell@aunetx/schemas
+G=$GSETTINGS_SCHEMA_DIR
+for chave in "blur true" "dynamic-opacity false" "static-blur false"; do
+  GSETTINGS_SCHEMA_DIR=$D gsettings set \
+    org.gnome.shell.extensions.blur-my-shell.applications $chave
+done
+# raio do card (16 px lógicos) em pixels físicos: 16 × scale fracionário
 GSETTINGS_SCHEMA_DIR=$D gsettings set \
-  org.gnome.shell.extensions.blur-my-shell.applications blur true
+  org.gnome.shell.extensions.blur-my-shell.applications corner-radius 16
 ```
+
+- `dynamic-opacity=false`: o popup sempre tem foco, e com `true` o BMS apaga o
+  blur da janela em foco.
+- `static-blur=false`: o `static-blur` não renderiza aqui.
+- `corner-radius`: precisa casar com `POPUP_RADIUS` (16) convertido pelo scale
+  do monitor (a 1.25× → 20; a 2× → 32), senão os cantos do blur não acompanham
+  a curva do card.
 
 ## 7. Painel do GNOME (extensão)
 

@@ -9,7 +9,7 @@ from gi.repository import Gdk, Gio, GLib, Gtk
 
 from ..backend import CONFIG_DIR, Backend
 from ..storage import write_json_atomic
-from .common import CSS, POPUP_H, POPUP_RADIUS, POPUP_W, STATE_FILE, TABS
+from .common import CSS, POPUP_H, POPUP_W, STATE_FILE, TABS
 from .player import PlayerMixin
 from .playlists import PlaylistsMixin
 from .queue import QueueMixin
@@ -196,20 +196,6 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
         if mon is None:
             mon = display.get_monitors().get_item(0)
         return mon.get_geometry().height if mon else 720
-
-    def _surface_scale(self) -> float:
-        """Scale fracionário do monitor (ex.: 1.25); o do widget é inteiro (2)."""
-        try:
-            display = self.get_display()
-            surface = self.get_surface()
-            mon = display.get_monitor_at_surface(surface) if surface else None
-            if mon is None:
-                mon = display.get_monitors().get_item(0)
-            if mon is not None:
-                return float(mon.get_scale())
-        except Exception:
-            pass
-        return float(max(1, self.get_scale_factor()))
 
     def _expanded_height(self):
         """Altura fixa quando expandido: limitada a 70% do monitor, sem pular entre abas."""
@@ -456,24 +442,15 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
         self._blur_on = True
         card.remove_css_class("popup-card-opaque")
         try:
-            # o popup sempre tem foco: com dynamic-opacity o BMS apaga o blur da
-            # janela em foco, então ele precisa estar desligado para o blur aparecer
-            if settings.get_boolean("dynamic-opacity"):
-                settings.set_boolean("dynamic-opacity", False)
-            # static-blur depende do ator de fundo do desktop e aqui não renderiza
-            if settings.get_boolean("static-blur"):
-                settings.set_boolean("static-blur", False)
+            # só garantimos nossa entrada na whitelist; dynamic-opacity,
+            # static-blur e corner-radius são preferências globais do usuário
+            # (ver README: o blur do ytmtray exige elas configuradas)
             if not settings.get_boolean("enable-all"):
                 # wm_class no Wayland; "ytmtray" cobre o caso de rodar sem app-id
                 nomes = list(settings.get_strv("whitelist"))
                 faltando = [n for n in ("dev.yan.ytmtray", "ytmtray") if n not in nomes]
                 if faltando:
                     settings.set_strv("whitelist", nomes + faltando)
-            # raio vem de POPUP_RADIUS (mesma fonte do CSS); BMS usa pixels
-            # físicos, converte com o scale fracionário do monitor
-            raio = round(POPUP_RADIUS * max(1.0, self._surface_scale()))
-            if settings.get_int("corner-radius") != raio:
-                settings.set_int("corner-radius", raio)
         except Exception:
             return
         # sem margem: o blur cobre o retângulo da janela e arredonda os cantos
