@@ -952,7 +952,14 @@ class ThreadPoolTest(unittest.TestCase):
         self.assertEqual(len(submits), 1)
         submits[0]()
         loop = GLib.MainLoop()
-        GLib.timeout_add(20, lambda: (loop.quit(), False)[-1])
+
+        def esperar():
+            if out:
+                loop.quit()
+                return False
+            return True
+
+        GLib.timeout_add(10, esperar)
         GLib.timeout_add_seconds(1, lambda: (loop.quit(), False)[-1])
         loop.run()
         self.assertEqual(out, [2])
