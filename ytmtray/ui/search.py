@@ -2,14 +2,22 @@
 
 from __future__ import annotations
 
+import os
+
 from gi.repository import GLib, Gtk
 
+from ..storage import DiskCoverCache
 from .playlist_detail import PlaylistDetail
 from .widgets import CollectionRow, DetailHeader, TrackRow, wrap_row
 
 
 class SearchMixin:
     def _build_search(self):
+        self._search_covers = DiskCoverCache(
+            os.path.join(GLib.get_user_cache_dir(), "ytmtray", "search-covers"),
+            "sr-*.img",
+            64,
+        )
         self.search_stack = Gtk.Stack()
         self.search_stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
 
@@ -131,28 +139,56 @@ class SearchMixin:
                 playing = bool(current and track.video_id == current.video_id)
                 self.search_list.append(wrap_row(self._song_widget(track, playing)))
         elif kind == "artists":
-            for title, cid in res[: self._shown]:
-                self.search_list.append(wrap_row(CollectionRow(
+            for title, cid, cover in res[: self._shown]:
+                self.search_list.append(wrap_row(self._collection_row(
                     title,
+                    cid,
+                    cover,
                     icon_name="avatar-default-symbolic",
                     on_click=lambda t=title, c=cid: self._open_detail("artist", c, t),
                 )))
         elif kind == "albums":
-            for title, bid, who in res[: self._shown]:
-                self.search_list.append(wrap_row(CollectionRow(
+            for title, bid, who, cover in res[: self._shown]:
+                self.search_list.append(wrap_row(self._collection_row(
                     title,
+                    bid,
+                    cover,
                     subtitle=who,
                     icon_name="media-optical-cd-audio-symbolic",
                     on_click=lambda t=title, b=bid: self._open_detail("album", b, t),
                 )))
         else:
-            for title, pid, who in res[: self._shown]:
-                self.search_list.append(wrap_row(CollectionRow(
+            for title, pid, who, cover in res[: self._shown]:
+                self.search_list.append(wrap_row(self._collection_row(
                     title,
+                    pid,
+                    cover,
                     subtitle=who,
                     icon_name="playlist-symbolic",
                     on_click=lambda t=title, p=pid: self._open_detail("playlist", p, t),
                 )))
+
+    def _collection_row(self, title, browse_id, cover_url, **kwargs):
+        """CollectionRow com capa: disco antes da rede (ver R7)."""
+        import re
+
+        row = CollectionRow(title, **kwargs)
+        if not cover_url:
+            return row
+        key = f"sr-{re.sub(r'[^A-Za-z0-9_-]', '_', browse_id)}.img"
+        data = self._search_covers.load(key)
+        if data:
+            row.cover.set_bytes(data)
+            return row
+        self.backend.fetch_bytes(
+            cover_url,
+            lambda data, w=row.cover, k=key: self._search_cover_ready(w, k, data),
+        )
+        return row
+
+    def _search_cover_ready(self, cover, key, data):
+        if data and cover.set_bytes(data):
+            self._search_covers.store(key, data)
 
     def _open_detail(self, kind, browse_id, title):
         self._ensure_page("search")

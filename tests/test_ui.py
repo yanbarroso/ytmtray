@@ -160,6 +160,41 @@ class UiWidgetsTest(unittest.TestCase):
                 popup.search_detail_pages.get_visible_child_name(), "tracks")
             self.assertEqual(len(popup._detail_tracks), 1)
 
+    def test_resultados_da_busca_mostram_capa(self):
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("GdkPixbuf", "2.0")
+        from gi.repository import GdkPixbuf, Gtk
+
+        if not Gtk.init_check():
+            self.skipTest("sem display gráfico")
+
+        from ytmtray.ui import Popup
+
+        pb = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 60, 60)
+        _, png = pb.save_to_bufferv("png", [], [])
+
+        b = Backend()
+        b.check_auth = lambda _cb: None
+        b.fetch_bytes = lambda url, cb: cb(png)
+        popup = Popup(None, b)
+        popup.set_expanded(True, tab="search", animate=False)
+        popup._filter = "artists"
+        popup._query = "x"
+        popup._results = [("Artista", "UC123", "http://x/capa.jpg")]
+        popup._shown = 18
+        popup._render_results()
+
+        row = popup.search_list.get_first_child().get_child()
+        self.assertIsNotNone(row.cover._raw_data)
+
+        # sem cover: mantém o ícone genérico
+        popup._results = [("Outro", "UC456", "")]
+        popup._render_results()
+        row = popup.search_list.get_first_child().get_child()
+        self.assertIsNone(row.cover._raw_data)
+
     def test_busca_avisa_enquanto_o_resto_carrega(self):
         import gi
 

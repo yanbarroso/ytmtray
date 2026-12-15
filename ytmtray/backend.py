@@ -373,15 +373,17 @@ class Backend(GObject.Object):
             for item in res:
                 kind = item.get("resultType")
                 browse = item.get("browseId") or ""
+                cover = _largest_thumb(item.get("thumbnails"))
                 if kind == "artist" and browse:
-                    artists.append((item.get("artist") or item.get("title") or "?", browse))
+                    artists.append(
+                        (item.get("artist") or item.get("title") or "?", browse, cover))
                 elif kind == "album" and browse:
                     by = item.get("artists") or []
                     who = ", ".join(a.get("name", "") for a in by if isinstance(a, dict))
-                    albums.append((item.get("title") or "?", browse, who))
+                    albums.append((item.get("title") or "?", browse, who, cover))
                 elif kind == "playlist" and browse.startswith("VL"):
                     playlists.append(
-                        (item.get("title") or "?", browse, item.get("author") or "")
+                        (item.get("title") or "?", browse, item.get("author") or "", cover)
                     )
             return songs, artists, albums, playlists
 
@@ -400,7 +402,11 @@ class Backend(GObject.Object):
                 for i in yt.search(query, filter="artists", limit=20):
                     bid = i.get("browseId")
                     if bid:
-                        out.append((i.get("artist") or i.get("title") or "?", bid))
+                        out.append((
+                            i.get("artist") or i.get("title") or "?",
+                            bid,
+                            _largest_thumb(i.get("thumbnails")),
+                        ))
                 return out
             if kind == "albums":
                 out = []
@@ -411,13 +417,23 @@ class Backend(GObject.Object):
                             a.get("name", "") for a in i.get("artists") or []
                             if isinstance(a, dict)
                         )
-                        out.append((i.get("title") or "?", bid, by))
+                        out.append((
+                            i.get("title") or "?",
+                            bid,
+                            by,
+                            _largest_thumb(i.get("thumbnails")),
+                        ))
                 return out
             out = []
             for i in yt.search(query, filter="playlists", limit=20):
                 bid = i.get("browseId") or ""
                 if bid.startswith("VL"):
-                    out.append((i.get("title") or "?", bid, i.get("author") or ""))
+                    out.append((
+                        i.get("title") or "?",
+                        bid,
+                        i.get("author") or "",
+                        _largest_thumb(i.get("thumbnails")),
+                    ))
             return out
 
         self._async(work, done=done)

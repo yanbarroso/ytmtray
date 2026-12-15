@@ -249,6 +249,9 @@ class QueueOrderTest(unittest.TestCase):
         b.queue = [Track(f"v{i}", f"t{i}") for i in range(4)]
         b.index = 1
         popup = Popup(None, b)
+        # o Popup restaura shuffle/repeat do state.json real da máquina;
+        # fixa para o teste não depender do ambiente
+        b.set_shuffle(False)
         popup._ensure_page("queue")
         popup._refresh_queue()
 
