@@ -14,7 +14,7 @@ from gi.repository import GLib
 from ytmtray import backend as backend_mod
 from ytmtray.auth import _cookie_header, _from_curl
 from ytmtray.backend import Backend, Track, _playlist_info, _track_from_api
-from ytmtray.main import _split_args
+from ytmtray.main import _snapshot_delay, _split_args
 
 
 def _run_once(call):
@@ -1030,6 +1030,42 @@ class AtomicWriteTest(unittest.TestCase):
                 write_json_atomic(path, {"x": object()})
             with open(path, encoding="utf-8") as fh:
                 self.assertEqual(json.load(fh), {"ok": True})
+
+
+class PollingTest(unittest.TestCase):
+    def test_intervalo_do_snapshot_por_estado(self):
+        self.assertEqual(_snapshot_delay(True, True), 500)
+        self.assertEqual(_snapshot_delay(False, True), 1000)
+        self.assertEqual(_snapshot_delay(False, False), 2000)
+
+    def test_tick_para_com_popup_fechado_e_volta_ao_mostrar(self):
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gtk
+
+        if not Gtk.init_check():
+            self.skipTest("sem display gráfico")
+
+        from ytmtray.ui import Popup
+
+        b = Backend()
+        b.check_auth = lambda _cb: None
+        b._play_index = lambda _i: None
+        popup = Popup(None, b)
+
+        def roda(ms=60):
+            loop = GLib.MainLoop()
+            GLib.timeout_add(ms, lambda: (loop.quit(), False)[-1])
+            GLib.timeout_add_seconds(1, lambda: (loop.quit(), False)[-1])
+            loop.run()
+
+        popup.present()
+        roda()
+        self.assertNotEqual(popup._tick_id, 0)
+        popup.hide()
+        roda()
+        self.assertEqual(popup._tick_id, 0)
 
 
 class BlurFallbackTest(unittest.TestCase):

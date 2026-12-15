@@ -167,6 +167,25 @@ class PlayerMixin:
         self.compact_play.set_visible(on)
         self.cover.set_size(40 if on else 64)
 
+    def _sync_tick(self):
+        """Liga/desliga o loop do player conforme a janela está visível."""
+        if self.get_visible():
+            if not self._tick_id:
+                self._tick_id = GLib.timeout_add(0, self._tick_loop)
+        elif self._tick_id:
+            GLib.source_remove(self._tick_id)
+            self._tick_id = 0
+
+    def _tick_loop(self):
+        self._tick_id = 0
+        self._tick()
+        if not self.get_visible():
+            return False
+        # 500 ms tocando (ou arrastando a barra); 1 s parado
+        atraso = 500 if (self.backend.snapshot.get("playing") or self._seeking) else 1000
+        self._tick_id = GLib.timeout_add(atraso, self._tick_loop)
+        return False
+
     def _tick(self):
         b = self.backend
         track = b.current

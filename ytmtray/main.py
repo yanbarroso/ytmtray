@@ -50,7 +50,7 @@ class Application(Adw.Application):
                 self._tray = tray.start(self, self._popup, self.backend)
             mpris.start(self.backend, self)
             self.hold()  # mantém vivo sem janela visível
-            GLib.timeout_add(500, self._refresh_snapshot)
+            self._schedule_snapshot()
             # autostart usa --hidden: o painel abre com o primeiro clique
             if not self._start_hidden:
                 self._popup.show_popup()
@@ -68,9 +68,22 @@ class Application(Adw.Application):
 
         self.backend.search_all(query, play)
 
-    def _refresh_snapshot(self):
+    def _schedule_snapshot(self):
+        """Atualiza o snapshot (MPRIS) no ritmo certo: rápido só tocando."""
         self.backend.update_snapshot()
-        return True
+        atraso = _snapshot_delay(
+            bool(self.backend.snapshot.get("playing")),
+            self.backend.current is not None,
+        )
+        GLib.timeout_add(atraso, self._schedule_snapshot)
+        return False
+
+
+def _snapshot_delay(playing: bool, has_track: bool) -> int:
+    """Intervalo do snapshot: 500 ms tocando, 1 s pausado, 2 s ocioso."""
+    if playing:
+        return 500
+    return 1000 if has_track else 2000
 
 
 def _split_args(argv: list[str]) -> tuple[list[str], str | None, bool]:

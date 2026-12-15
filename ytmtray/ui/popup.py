@@ -53,6 +53,8 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
         self._seeking = False
         self._cover_for = None
         self._progress_vid = None
+        self._seeking = False
+        self._tick_id = 0
         self._layer = None
         self._blur_on = None
         self._search_timer = 0
@@ -144,7 +146,8 @@ class Popup(Gtk.Window, PlayerMixin, SearchMixin, QueueMixin, PlaylistsMixin):
         # redimensionar depois do map (o que fazia o Mutter recentralizar)
         self._restore_state()
 
-        GLib.timeout_add(500, self._tick)
+        # o timer do player segue a visibilidade: parado com o popup fechado
+        self.connect("notify::visible", lambda *_: self._sync_tick())
 
     # ---------- construção ----------
 
