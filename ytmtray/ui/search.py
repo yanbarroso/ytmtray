@@ -18,6 +18,11 @@ class SearchMixin:
             "sr-*.img",
             64,
         )
+        self._song_covers = DiskCoverCache(
+            os.path.join(GLib.get_user_cache_dir(), "ytmtray", "search-covers"),
+            "ss-*.img",
+            128,
+        )
         self.search_stack = Gtk.Stack()
         self.search_stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
 
@@ -137,7 +142,8 @@ class SearchMixin:
             self.backend.prefetch(res[:2])
             for track in res[: self._shown]:
                 playing = bool(current and track.video_id == current.video_id)
-                self.search_list.append(wrap_row(self._song_widget(track, playing)))
+                self.search_list.append(wrap_row(
+                    self._song_widget(track, playing, cover=True)))
         elif kind == "artists":
             for title, cid, cover in res[: self._shown]:
                 self.search_list.append(wrap_row(self._collection_row(
@@ -230,6 +236,7 @@ class SearchMixin:
                     track,
                     playing,
                     on_play=lambda i=i: self.backend.set_queue(self._detail_tracks, i),
+                    cover=True,
                 )
             ))
 
@@ -328,8 +335,13 @@ class SearchMixin:
 
         return box
 
-    def _song_widget(self, track, playing=False, on_play=None, actions=None):
-        """Constrói o componente único TrackRow com ações padrão e menu ⋯."""
+    def _song_widget(self, track, playing=False, on_play=None, actions=None,
+                     cover=False):
+        """Constrói o componente único TrackRow com ações padrão e menu ⋯.
+
+        ``cover`` liga a capa nas linhas de música da busca (fila e detalhe
+        de playlist continuam só texto, por densidade e custo).
+        """
         if actions is None:
             actions = [
                 (
@@ -338,13 +350,31 @@ class SearchMixin:
                     lambda t=track: self.backend.enqueue(t),
                 ),
             ]
-        return TrackRow(
+        row = TrackRow(
             track,
             playing=playing,
             on_play=on_play or (lambda t=track: self.backend.play_radio(t)),
             actions=actions,
             menu_widget=self._track_menu(track),
+            cover_size=40 if cover else 0,
         )
+        if cover and track.thumbnail:
+            import re
+
+            key = f"ss-{re.sub(r'[^A-Za-z0-9_-]', '_', track.video_id)}.img"
+            data = self._song_covers.load(key)
+            if data:
+                row.set_cover_data(data)
+            else:
+                self.backend.fetch_bytes(
+                    track.thumbnail,
+                    lambda data, w=row, k=key: self._song_cover_ready(w, k, data),
+                )
+        return row
+
+    def _song_cover_ready(self, row, key, data):
+        if data and row.set_cover_data(data):
+            self._song_covers.store(key, data)
 
     def _queue_loading(self):
         """Garante a aba Fila construída antes de mexer nos widgets dela."""

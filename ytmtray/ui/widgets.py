@@ -95,6 +95,7 @@ class TrackRow(Gtk.Box):
         actions: list[tuple[str, str, object]] | None = None,
         menu_widget: Gtk.Widget | None = None,
         menu_builder=None,
+        cover_size: int = 0,
     ):
         super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.add_css_class("track-row")
@@ -107,6 +108,12 @@ class TrackRow(Gtk.Box):
         self._on_play = None
         self._menu_builder = menu_builder
         self._menu_track = None
+
+        # capa opcional (linhas de música da busca); sem ela a linha é só texto
+        self._cover = CoverImage(size=cover_size) if cover_size > 0 else None
+        if self._cover is not None:
+            self._cover.set_valign(Gtk.Align.CENTER)
+            self.append(self._cover)
 
         texts = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
         texts.set_hexpand(True)
@@ -174,6 +181,12 @@ class TrackRow(Gtk.Box):
         pop.set_child(self._menu_builder(self._track, pop))
         self._menu_track = self._track
 
+    def set_cover_data(self, data: bytes) -> bool:
+        """Preenche a capa (só existe se a linha foi criada com cover_size)."""
+        if self._cover is None or not data:
+            return False
+        return self._cover.set_bytes(data)
+
     def set_track(self, track, *, playing: bool = False, on_play=None, actions=None):
         self._track = track
         if on_play is not None:
@@ -186,6 +199,8 @@ class TrackRow(Gtk.Box):
             self._title.set_text("")
             self._sub.set_visible(False)
             self._dur.set_visible(False)
+            if self._cover is not None:
+                self._cover.clear()
             return
         self._title.set_text(track.title)
         sub_text = track.artist or track.album

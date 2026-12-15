@@ -195,6 +195,67 @@ class UiWidgetsTest(unittest.TestCase):
         row = popup.search_list.get_first_child().get_child()
         self.assertIsNone(row.cover._raw_data)
 
+    def test_musicas_da_busca_mostram_capa_e_fila_nao(self):
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        gi.require_version("GdkPixbuf", "2.0")
+        from gi.repository import GdkPixbuf, Gtk
+
+        if not Gtk.init_check():
+            self.skipTest("sem display gráfico")
+
+        from ytmtray.ui import Popup
+        from ytmtray.ui.widgets import CoverImage
+
+        pb = GdkPixbuf.Pixbuf.new(GdkPixbuf.Colorspace.RGB, False, 8, 60, 60)
+        _, png = pb.save_to_bufferv("png", [], [])
+
+        b = Backend()
+        b.check_auth = lambda _cb: None
+        b.fetch_bytes = lambda url, cb: cb(png)
+        popup = Popup(None, b)
+        popup.set_expanded(True, tab="search", animate=False)
+        popup._filter = "songs"
+        popup._query = "x"
+        tracks = [
+            Track("v1", "Faixa", "Art", duration=180, thumbnail="http://x/capa.jpg"),
+            Track("v2", "Sem capa", "Art", duration=180),
+        ]
+        popup._results = tracks
+        popup._shown = 18
+        popup._render_results()
+
+        def capa_da_linha(row):
+            out = []
+
+            def walk(w):
+                if isinstance(w, CoverImage):
+                    out.append(w)
+                    return
+                c = w.get_first_child()
+                while c:
+                    walk(c)
+                    c = c.get_next_sibling()
+
+            walk(row)
+            return out[0] if out else None
+
+        capa = capa_da_linha(popup.search_list.get_first_child().get_child())
+        self.assertIsNotNone(capa)
+        self.assertIsNotNone(capa._raw_data)
+        sem_capa = capa_da_linha(
+            popup.search_list.get_first_child().get_next_sibling().get_child())
+        self.assertTrue(sem_capa is None or sem_capa._raw_data is None)
+
+        # fila continua só texto (densidade + custo do rebuild integral)
+        b.queue = list(tracks)
+        b.index = 0
+        popup._ensure_page("queue")
+        popup._refresh_queue()
+        fila = popup.queue_list.get_first_child().get_child()
+        self.assertIsNone(capa_da_linha(fila))
+
     def test_busca_avisa_enquanto_o_resto_carrega(self):
         import gi
 

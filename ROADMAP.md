@@ -247,20 +247,22 @@ chama `_pl_shuffle` com mock de `_play_loaded`, confere lista inteira) e
 
 ---
 
-### R7 — Capas nas linhas de coleção da Busca
+### R7 — Capas nas linhas de coleção da Busca (feito em `7534355` + capas nas músicas)
 
-**Onde:** `ytmtray/ui/search.py` (construção de `CollectionRow` em resultados
-de artistas/álbuns/playlists).
+**Onde:** `ytmtray/ui/search.py`, `ytmtray/backend.py`, `ytmtray/ui/widgets.py`.
 
 **Problema:** a API já devolve `thumbnails` por item; `CollectionRow` já tem
 `CoverImage`, mas a busca mostra só o ícone genérico.
 
-**Implementação:** guardar a URL da miniatura nos itens normalizados da busca
-(ver como `playlists.py` lê `item.get("cover")`), e na montagem da linha chamar
-`backend.fetch_bytes(url, cb)` com o mesmo padrão de token de renderização para
-não trocar capa de linha reciclada. Reusar a poda/gravação em disco do R10 se
-ele for feito antes; caso contrário, só memória por enquanto (não crescer disco
-sem poda).
+**Implementação (feita):** tuplas da busca ganham a capa
+(`_largest_thumb(item.get("thumbnails"))`) em `search_all` e `search_filter`;
+`CollectionRow` recebe a capa com padrão disco-antes-da-rede
+(`DiskCoverCache` em `search-covers/`, chave = browse id). Extensão pedida
+depois: `TrackRow` ganhou slot opcional de capa (`cover_size` +
+`set_cover_data`) e `_song_widget(..., cover=True)` nas listas de música da
+busca (resultados + detalhe de artista/álbum), com `DiskCoverCache`
+(`ss-<video_id>.img`, teto 128). Fila e detalhe de playlist continuam só
+texto, por densidade e custo do rebuild integral.
 
 **Testes:** teste existente de parse da busca ganha assert da chave `cover`; UI
 headless com mock de `fetch_bytes` conferindo `card.cover`.
