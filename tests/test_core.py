@@ -203,6 +203,169 @@ class StreamPrefetchErrorTest(unittest.TestCase):
         self.assertEqual(msgs, ["Não consegui tocar esta faixa"])
 
 
+class StreamInflightTest(unittest.TestCase):
+    """Singleflight: waiter espera o owner e o erro sai uma vez só."""
+
+    def _track_waiter_entry(self, resolver, track, count, entered):
+        import threading
+
+        ev = resolver._inflight[track.video_id]["event"]
+        orig_wait = ev.wait
+        seen = 0
+        lock = threading.Lock()
+
+        def tracked_wait(*args, **kwargs):
+            nonlocal seen
+            with lock:
+                seen += 1
+                if seen >= count:
+                    entered.set()
+            return orig_wait(*args, **kwargs)
+
+        ev.wait = tracked_wait
+
+    def test_waiter_de_prefetch_em_falha_espera_owner_sem_erro_duplicado(self):
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+
+        from ytmtray.core.streams import StreamResolver
+        from ytmtray.core.ytm import Track
+
+        started = threading.Event()
+        gate = threading.Event()
+        entered = threading.Event()
+        waiter_out = []
+
+        def fake_run(*_args, **_kwargs):
+            started.set()
+            gate.wait()
+            return mock.Mock(returncode=1, stdout="", stderr="ERROR: unavailable\n")
+
+        msgs = []
+        pool = ThreadPoolExecutor(max_workers=1)
+        resolver = StreamResolver(on_error=msgs.append, pool=pool)
+        track = Track("v", "Rape Me")
+        run_mock = mock.Mock(side_effect=fake_run)
+        with mock.patch("ytmtray.core.streams.subprocess.run", run_mock), \
+                mock.patch("sys.stderr", io.StringIO()):
+            resolver.prefetch([track])
+            self.assertTrue(started.wait(2))
+            self._track_waiter_entry(resolver, track, 1, entered)
+
+            waiter = threading.Thread(
+                target=lambda: waiter_out.append(
+                    resolver.resolve_cached(track, notify=True)
+                )
+            )
+            waiter.start()
+            self.assertTrue(entered.wait(2))
+            gate.set()
+            waiter.join(2)
+            pool.shutdown(wait=True)
+
+        self.assertEqual(run_mock.call_count, 1)
+        self.assertEqual(waiter_out, [None])
+        self.assertEqual(msgs, ["Não consegui tocar esta faixa"])
+
+    def test_dois_waiters_e_owner_em_falha_emitem_uma_vez(self):
+        import threading
+
+        from ytmtray.core.streams import StreamResolver
+        from ytmtray.core.ytm import Track
+
+        started = threading.Event()
+        gate = threading.Event()
+        entered = threading.Event()
+        out = []
+        lock = threading.Lock()
+
+        def fake_run(*_args, **_kwargs):
+            started.set()
+            gate.wait()
+            return mock.Mock(returncode=1, stdout="", stderr="ERROR: unavailable\n")
+
+        def call(resolver, track):
+            res = resolver.resolve_cached(track, notify=True)
+            with lock:
+                out.append(res)
+
+        msgs = []
+        resolver = StreamResolver(on_error=msgs.append)
+        track = Track("v", "Rape Me")
+        run_mock = mock.Mock(side_effect=fake_run)
+        with mock.patch("ytmtray.core.streams.subprocess.run", run_mock), \
+                mock.patch("sys.stderr", io.StringIO()):
+            threads = [threading.Thread(target=call, args=(resolver, track))]
+            threads[0].start()
+            self.assertTrue(started.wait(2))
+            self._track_waiter_entry(resolver, track, 2, entered)
+            for _ in range(2):
+                t = threading.Thread(target=call, args=(resolver, track))
+                threads.append(t)
+                t.start()
+            self.assertTrue(entered.wait(2))
+            gate.set()
+            for t in threads:
+                t.join(2)
+                self.assertFalse(t.is_alive())
+
+        self.assertEqual(run_mock.call_count, 1)
+        self.assertEqual(out, [None, None, None])
+        self.assertEqual(msgs, ["Não consegui tocar esta faixa"])
+
+    def test_waiter_recebe_mesmo_resultado_de_owner_demorado(self):
+        import json
+        import threading
+
+        from ytmtray.core.streams import StreamResolver
+        from ytmtray.core.ytm import Track
+
+        started = threading.Event()
+        gate = threading.Event()
+        entered = threading.Event()
+        waiter_out = []
+
+        # owner fica bloqueado até gate; waiter só espera o Event do voo,
+        # não um relógio (não existe timeout para estourar aqui).
+        def fake_run(*_args, **_kwargs):
+            started.set()
+            gate.wait()
+            return mock.Mock(
+                returncode=0,
+                stdout=json.dumps({"url": "http://ok", "http_headers": {}}),
+                stderr="",
+            )
+
+        msgs = []
+        resolver = StreamResolver(on_error=msgs.append)
+        track = Track("v", "Rape Me")
+        with mock.patch("ytmtray.core.streams.subprocess.run", side_effect=fake_run), \
+                mock.patch("sys.stderr", io.StringIO()):
+            owner_out = []
+            owner = threading.Thread(
+                target=lambda: owner_out.append(
+                    resolver.resolve_cached(track, notify=False)
+                )
+            )
+            owner.start()
+            self.assertTrue(started.wait(2))
+            self._track_waiter_entry(resolver, track, 1, entered)
+            waiter = threading.Thread(
+                target=lambda: waiter_out.append(
+                    resolver.resolve_cached(track, notify=True)
+                )
+            )
+            waiter.start()
+            self.assertTrue(entered.wait(2))
+            gate.set()
+            waiter.join(2)
+            owner.join(2)
+
+        self.assertEqual(owner_out, [("http://ok", "")])
+        self.assertEqual(waiter_out, owner_out)
+        self.assertEqual(msgs, [])
+
+
 class ThreadPoolTest(unittest.TestCase):
     def test_async_usa_pool_de_trabalho(self):
         b = Backend()

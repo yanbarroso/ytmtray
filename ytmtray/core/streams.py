@@ -37,7 +37,8 @@ class StreamResolver:
     def __init__(self, *, on_error=None, pool=None):
         # video_id -> (url, user-agent, timestamp)
         self._streams: dict[str, tuple[str, str, float]] = {}
-        self._inflight: dict[str, threading.Event] = {}
+        # video_id -> {"event": Event, "notify": bool, "result": resultado}
+        self._inflight: dict[str, dict] = {}
         self._inflight_lock = threading.Lock()
         # um yt-dlp por vez: chamadas concorrentes caem no desafio anti-bot
         self._run_lock = threading.Lock()
@@ -100,30 +101,40 @@ class StreamResolver:
             cached = self.cached(track.video_id)
             if cached:
                 return cached
-            ev = self._inflight.get(track.video_id)
-            if ev is None:
-                ev = threading.Event()
-                self._inflight[track.video_id] = ev
+            entry = self._inflight.get(track.video_id)
+            if entry is None:
+                entry = {
+                    "event": threading.Event(),
+                    "notify": notify,
+                    "result": None,
+                }
+                self._inflight[track.video_id] = entry
                 owner = True
             else:
+                entry["notify"] = entry["notify"] or notify
                 owner = False
         if not owner:
-            ev.wait(timeout=45)
-            result = self.cached(track.video_id)
-            if result is None and notify:
-                self._fail(_RESOLVE_ERROR_MSG)
-            return result
+            entry["event"].wait()
+            return entry["result"]
+        result = None
+        should_emit = False
         try:
             result = self.resolve(track)
             if result:
                 self.store(track.video_id, result)
-            elif notify:
-                self._fail(_RESOLVE_ERROR_MSG)
-            return result
-        finally:
+            with self._inflight_lock:
+                entry["result"] = result
+                should_emit = result is None and entry["notify"]
+                self._inflight.pop(track.video_id, None)
+        except BaseException:
             with self._inflight_lock:
                 self._inflight.pop(track.video_id, None)
-            ev.set()
+            raise
+        finally:
+            entry["event"].set()
+        if should_emit:
+            self._fail(_RESOLVE_ERROR_MSG)
+        return result
 
     def prefetch(self, tracks):
         """Resolve URLs em background para tocar sem espera."""
