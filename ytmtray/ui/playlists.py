@@ -124,7 +124,8 @@ class PlaylistsTab(Gtk.Box):
         if not ok:
             if not self._auth_notified:
                 self._auth_notified = True
-                app = self.get_application()
+                root = self.get_root()
+                app = root.get_application() if root is not None else None
                 if app:
                     note = Gio.Notification.new("Login do YouTube Music")
                     note.set_body(
@@ -182,7 +183,7 @@ class PlaylistsTab(Gtk.Box):
             pass
         self._reauth_reset()
         if code == 0:
-            self.backend.check_auth(self._show_auth)
+            self.backend.check_auth(self.show_auth)
             return
         self.auth_lbl.set_text(
             "Não deu. Entre em music.youtube.com no navegador e tente de novo."

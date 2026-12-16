@@ -286,7 +286,14 @@ class YtmIndicator extends PanelMenu.Button {
                 try {
                     Gio.DBus.session.call_finish(res);
                 } catch (e) {
-                    this._launchApp();
+                    // só "serviço inexistente" (app fechado) sobe o .desktop;
+                    // outros erros são transitórios e não devem spawnar instância
+                    if (e instanceof Gio.DBusError
+                        && e.code === Gio.DBusError.SERVICE_UNKNOWN) {
+                        this._launchApp();
+                    } else {
+                        console.error(`[ytmtray-ext] Activate falhou: ${e.message}`);
+                    }
                 }
             });
     }
