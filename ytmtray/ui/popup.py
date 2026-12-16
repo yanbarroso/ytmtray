@@ -149,6 +149,15 @@ class Popup(Gtk.Window):
         # o timer do player segue a visibilidade: parado com o popup fechado
         self.connect("notify::visible",
                      lambda *_: self.player_bar.set_ticking(self.get_visible()))
+        self.connect("close-request", self._on_close_request)
+
+    def _on_close_request(self, *_args):
+        """X do overview / Quit do dock encerram o app; Esc e toggle só escondem."""
+        app = self.get_application()
+        if app is not None:
+            app.quit()
+            return True
+        return False
 
     def tab(self, name):
         """Devolve a aba (search, queue ou library), já construída no __init__."""
