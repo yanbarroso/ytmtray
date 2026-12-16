@@ -641,8 +641,8 @@ class Backend(GObject.Object):
     def _cached_stream(self, video_id: str):
         return self.streams.cached(video_id)
 
-    def _resolve_cached(self, track: Track) -> tuple[str, str] | None:
-        return self.streams.resolve_cached(track)
+    def _resolve_cached(self, track: Track, *, notify: bool = True) -> tuple[str, str] | None:
+        return self.streams.resolve_cached(track, notify=notify)
 
     def prefetch(self, tracks):
         """Resolve URLs em background para tocar sem espera."""

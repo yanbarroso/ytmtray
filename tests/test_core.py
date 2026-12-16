@@ -84,7 +84,7 @@ class StreamResolveErrorTest(unittest.TestCase):
         err = io.StringIO()
         with mock.patch("ytmtray.core.streams.subprocess.run", return_value=proc), \
                 mock.patch("sys.stderr", err):
-            self.assertIsNone(resolver.resolve(Track("v", "Rape Me")))
+            self.assertIsNone(resolver.resolve_cached(Track("v", "Rape Me")))
         self.assertEqual(len(msgs), 1)
         self.assertNotIn("RuntimeError", msgs[0])
         self.assertNotIn("Error", msgs[0])
@@ -102,7 +102,7 @@ class StreamResolveErrorTest(unittest.TestCase):
             "ytmtray.core.streams.subprocess.run",
             side_effect=subprocess.TimeoutExpired(["yt-dlp"], 45),
         ), mock.patch("sys.stderr", io.StringIO()):
-            self.assertIsNone(resolver.resolve(Track("v", "Rape Me")))
+            self.assertIsNone(resolver.resolve_cached(Track("v", "Rape Me")))
         self.assertEqual(len(msgs), 1)
         self.assertNotIn("TimeoutExpired", msgs[0])
         self.assertIn("Não consegui", msgs[0])
@@ -116,7 +116,7 @@ class StreamResolveErrorTest(unittest.TestCase):
         proc = mock.Mock(returncode=1, stdout="", stderr="ERROR: unavailable\n")
         with mock.patch("ytmtray.core.streams.subprocess.run", return_value=proc), \
                 mock.patch("sys.stderr", io.StringIO()):
-            self.assertIsNone(b.streams.resolve(Track("v", "Rape Me")))
+            self.assertIsNone(b._resolve_cached(Track("v", "Rape Me")))
         loop = GLib.MainLoop()
 
         def parar():
@@ -129,6 +129,78 @@ class StreamResolveErrorTest(unittest.TestCase):
         GLib.timeout_add_seconds(1, lambda: (loop.quit(), False)[-1])
         loop.run()
         self.assertEqual(received, ["Não consegui tocar esta faixa"])
+
+
+class StreamPrefetchErrorTest(unittest.TestCase):
+    def test_falha_no_prefetch_so_loga_e_nao_avisa_ui(self):
+        from concurrent.futures import ThreadPoolExecutor
+
+        from ytmtray.core.streams import StreamResolver
+        from ytmtray.core.ytm import Track
+
+        msgs = []
+        pool = ThreadPoolExecutor(max_workers=1)
+        resolver = StreamResolver(on_error=msgs.append, pool=pool)
+        track = Track("v", "Rape Me")
+        proc = mock.Mock(returncode=1, stdout="", stderr="ERROR: unavailable\n")
+        err = io.StringIO()
+        with mock.patch("ytmtray.core.streams.subprocess.run", return_value=proc), \
+                mock.patch("sys.stderr", err):
+            resolver.prefetch([track])
+            pool.shutdown(wait=True)
+            self.assertEqual(msgs, [])
+            self.assertIn("falha ao resolver stream", err.getvalue())
+
+            # em foreground a falha vira erro amigável uma única vez
+            self.assertIsNone(resolver.resolve_cached(track))
+        self.assertEqual(msgs, ["Não consegui tocar esta faixa"])
+
+    def test_resolucoes_concorrentes_nao_rodam_ytdlp_juntas(self):
+        import json
+        import threading
+        import time
+        from concurrent.futures import ThreadPoolExecutor
+
+        from ytmtray.core.streams import StreamResolver
+        from ytmtray.core.ytm import Track
+
+        ativos = 0
+        maximo = 0
+        lock = threading.Lock()
+
+        def fake_run(*_args, **_kwargs):
+            nonlocal ativos, maximo
+            with lock:
+                ativos += 1
+                maximo = max(maximo, ativos)
+            time.sleep(0.05)
+            with lock:
+                ativos -= 1
+            return mock.Mock(
+                returncode=0,
+                stdout=json.dumps({"url": "http://a", "http_headers": {}}),
+                stderr="",
+            )
+
+        resolver = StreamResolver(on_error=lambda _m: None)
+        tracks = [Track("a", "A"), Track("b", "B")]
+        with mock.patch("ytmtray.core.streams.subprocess.run", side_effect=fake_run):
+            with ThreadPoolExecutor(max_workers=2) as pool:
+                out = list(pool.map(resolver.resolve_cached, tracks))
+        self.assertEqual(maximo, 1)
+        self.assertEqual(out, [("http://a", ""), ("http://a", "")])
+
+    def test_falha_em_foreground_avisa_uma_vez(self):
+        from ytmtray.core.streams import StreamResolver
+        from ytmtray.core.ytm import Track
+
+        msgs = []
+        resolver = StreamResolver(on_error=msgs.append)
+        proc = mock.Mock(returncode=1, stdout="", stderr="ERROR: unavailable\n")
+        with mock.patch("ytmtray.core.streams.subprocess.run", return_value=proc), \
+                mock.patch("sys.stderr", io.StringIO()):
+            self.assertIsNone(resolver.resolve_cached(Track("v", "Rape Me")))
+        self.assertEqual(msgs, ["Não consegui tocar esta faixa"])
 
 
 class ThreadPoolTest(unittest.TestCase):

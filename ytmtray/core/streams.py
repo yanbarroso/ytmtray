@@ -39,6 +39,8 @@ class StreamResolver:
         self._streams: dict[str, tuple[str, str, float]] = {}
         self._inflight: dict[str, threading.Event] = {}
         self._inflight_lock = threading.Lock()
+        # um yt-dlp por vez: chamadas concorrentes caem no desafio anti-bot
+        self._run_lock = threading.Lock()
         self._on_error = on_error
         self._pool = pool
 
@@ -49,15 +51,16 @@ class StreamResolver:
     def resolve(self, track) -> tuple[str, str] | None:
         """Resolve em subprocesso: importar yt_dlp no processo custa ~80 MB."""
         try:
-            proc = subprocess.run(
-                [
-                    _ytdlp_path(), "-j", "--no-warnings", "--no-playlist",
-                    "-f", "bestaudio/best", track.url,
-                ],
-                capture_output=True,
-                text=True,
-                timeout=45,
-            )
+            with self._run_lock:
+                proc = subprocess.run(
+                    [
+                        _ytdlp_path(), "-j", "--no-warnings", "--no-playlist",
+                        "-f", "bestaudio/best", track.url,
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=45,
+                )
             if proc.returncode != 0 or not proc.stdout:
                 raise RuntimeError(
                     (proc.stderr or f"yt-dlp saiu com código {proc.returncode}")[:200]
@@ -67,11 +70,9 @@ class StreamResolver:
             return info["url"], headers.get("User-Agent", "")
         except subprocess.TimeoutExpired:
             _log_detail("timeout de 45s no yt-dlp")
-            self._fail(_RESOLVE_ERROR_MSG)
             return None
         except Exception as exc:
             _log_detail(f"{type(exc).__name__}: {exc}")
-            self._fail(_RESOLVE_ERROR_MSG)
             return None
 
     def store(self, video_id: str, result):
@@ -90,7 +91,7 @@ class StreamResolver:
             return None
         return item[0], item[1]
 
-    def resolve_cached(self, track) -> tuple[str, str] | None:
+    def resolve_cached(self, track, *, notify: bool = True) -> tuple[str, str] | None:
         """Resolve com deduplicação: se já houver prefetch em curso, aguarda."""
         cached = self.cached(track.video_id)
         if cached:
@@ -108,11 +109,16 @@ class StreamResolver:
                 owner = False
         if not owner:
             ev.wait(timeout=45)
-            return self.cached(track.video_id)
+            result = self.cached(track.video_id)
+            if result is None and notify:
+                self._fail(_RESOLVE_ERROR_MSG)
+            return result
         try:
             result = self.resolve(track)
             if result:
                 self.store(track.video_id, result)
+            elif notify:
+                self._fail(_RESOLVE_ERROR_MSG)
             return result
         finally:
             with self._inflight_lock:
@@ -129,4 +135,5 @@ class StreamResolver:
             with self._inflight_lock:
                 if track.video_id in self._inflight:
                     continue
-            self._pool.submit(self.resolve_cached, track)
+            # falha especulativa não vira erro na UI: só loga no stderr
+            self._pool.submit(self.resolve_cached, track, notify=False)
