@@ -3,6 +3,7 @@
 
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
+import GioUnix from 'gi://GioUnix';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import St from 'gi://St';
@@ -39,6 +40,7 @@ class YtmIndicator extends PanelMenu.Button {
         this._mapId = 0;
         this._placeTimer = 0;
         this._settleTimer = 0;
+        this._launchGuardUntil = 0;
         this._scrollAccum = 0;
 
         const box = new St.BoxLayout({
@@ -279,7 +281,35 @@ class YtmIndicator extends PanelMenu.Button {
         Gio.DBus.session.call(
             APP, APP_PATH, 'org.freedesktop.Application', 'Activate',
             new GLib.Variant('(a{sv})', [{}]), null, Gio.DBusCallFlags.NONE, -1,
-            null, null);
+            null,
+            (_conn, res) => {
+                try {
+                    Gio.DBus.session.call_finish(res);
+                } catch (e) {
+                    this._launchApp();
+                }
+            });
+    }
+
+    _launchApp() {
+        // processo fechado: não há serviço D-Bus para ativar, sobe o .desktop;
+        // guarda evita um segundo launch quando o clique duplo chega antes do app
+        const agora = GLib.get_monotonic_time();
+        if (agora < this._launchGuardUntil)
+            return;
+        this._launchGuardUntil = agora + 1500 * 1000;
+        const info = GioUnix.DesktopAppInfo.new(`${APP}.desktop`);
+        if (!info) {
+            this._launchGuardUntil = 0;
+            console.error(`[ytmtray-ext] ${APP}.desktop não encontrado`);
+            return;
+        }
+        try {
+            info.launch([], null);
+        } catch (e) {
+            this._launchGuardUntil = 0;
+            console.error(`[ytmtray-ext] launch falhou: ${e.message}`);
+        }
     }
 
     // A janela do GTK não consegue se posicionar no Wayland; quem move é o

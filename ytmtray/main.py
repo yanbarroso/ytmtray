@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import sys
+import time
 
 import gi
 
@@ -35,6 +36,7 @@ class Application(Adw.Application):
         self._tray = None
         self._autoplay_query = None
         self._start_hidden = False
+        self._shown_at = 0.0
 
     def do_activate(self):
         if self._popup is None:
@@ -53,11 +55,28 @@ class Application(Adw.Application):
             self._schedule_snapshot()
             # autostart usa --hidden: o painel abre com o primeiro clique
             if not self._start_hidden:
-                self._popup.show_popup()
+                self._show_popup()
             if self._autoplay_query:
                 self._autoplay(self._autoplay_query)
         else:
-            self._popup.toggle()
+            self._toggle_from_activate()
+
+    def _show_popup(self):
+        self._popup.show_popup()
+        self._shown_at = time.monotonic()
+
+    def _toggle_from_activate(self):
+        """Clique no indicador: alterna, mas ignora o 2º clique do clique duplo.
+
+        Abrir é idempotente durante a janela de clique duplo; um Activate
+        imediato depois de abrir não pode esconder o popup recém-mostrado.
+        """
+        if self._popup.get_visible():
+            if time.monotonic() - self._shown_at < ACTIVATE_DEBOUNCE_S:
+                return
+            self._popup.hide_popup()
+        else:
+            self._show_popup()
 
     def _autoplay(self, query: str):
         """--play "termo": toca o primeiro resultado (útil pra testar/smoke)."""
@@ -77,6 +96,9 @@ class Application(Adw.Application):
         )
         GLib.timeout_add(atraso, self._schedule_snapshot)
         return False
+
+
+ACTIVATE_DEBOUNCE_S = 0.4
 
 
 def _snapshot_delay(playing: bool, has_track: bool) -> int:
