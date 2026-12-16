@@ -104,6 +104,17 @@ class BlurFallbackTest(unittest.TestCase):
     def test_bms_sem_power_saver_ignora_o_modo(self):
         self.assertTrue(self._available(power_saver=False, energy=True))
 
+    def test_bms_ausente_ou_janela_sem_aplicacao_fica_opaco(self):
+        from ytmtray.ui import popup as popup_mod
+
+        with mock.patch.object(popup_mod, "_blur_shell_settings", return_value=None):
+            self.assertFalse(popup_mod.Popup._blur_available(
+                mock.Mock(get_application=lambda: True)))
+        apps = mock.Mock(get_boolean=lambda _k: True)
+        with mock.patch.object(popup_mod, "_blur_shell_settings", return_value=apps):
+            self.assertFalse(popup_mod.Popup._blur_available(
+                mock.Mock(get_application=lambda: None)))
+
     def test_raio_tem_fonte_unica(self):
         from ytmtray.ui.common import CSS, POPUP_RADIUS
 
