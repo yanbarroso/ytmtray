@@ -7,6 +7,7 @@ para a thread principal por GObject signals (que o GTK já despacha no loop).
 from __future__ import annotations
 
 import os
+import sys
 import threading
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
@@ -21,6 +22,13 @@ CONFIG_DIR = os.path.expanduser(
     os.environ.get("YTMTRAY_CONFIG", "~/.config/ytmtray")
 )
 BROWSER_JSON = os.path.join(CONFIG_DIR, "browser.json")
+
+
+def _log_tech(context: str, exc: Exception):
+    detail = " ".join(f"{type(exc).__name__}: {exc}".split())
+    print(f"ytmtray: {context}: {detail[:200]}", file=sys.stderr)
+
+
 class Backend(GObject.Object):
     __gsignals__ = {
         "queue-changed": (GObject.SignalFlags.RUN_FIRST, None, ()),
@@ -178,7 +186,8 @@ class Backend(GObject.Object):
             try:
                 result = fn(*args)
             except Exception as exc:  # rede, parse, auth expirada
-                GLib.idle_add(self.emit, "error", f"{type(exc).__name__}: {exc}")
+                _log_tech("falha em operação assíncrona", exc)
+                GLib.idle_add(self.emit, "error", "Não consegui concluir a ação")
                 return
             if done:
                 GLib.idle_add(done, result)
@@ -243,7 +252,8 @@ class Backend(GObject.Object):
             except Exception as exc:
                 with self._bytes_lock:
                     self._bytes_inflight.pop(url, None)
-                GLib.idle_add(self.emit, "error", f"{type(exc).__name__}: {exc}")
+                _log_tech("falha ao carregar imagem", exc)
+                GLib.idle_add(self.emit, "error", "Não consegui carregar a imagem")
                 return
             with self._bytes_lock:
                 callbacks = self._bytes_inflight.pop(url, [])
@@ -535,9 +545,8 @@ class Backend(GObject.Object):
             try:
                 ok = work()
             except Exception as exc:
-                GLib.idle_add(
-                    self.emit, "error", f"{type(exc).__name__}: {exc}"[:120]
-                )
+                _log_tech("falha ao curtir", exc)
+                GLib.idle_add(self.emit, "error", "Não consegui curtir (login?)")
             if done:
                 GLib.idle_add(done, ok)
 

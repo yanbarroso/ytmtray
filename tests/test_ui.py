@@ -2,6 +2,7 @@
 
 import os
 import sys
+import time
 import unittest
 from unittest import mock
 
@@ -360,6 +361,45 @@ class UiWidgetsTest(unittest.TestCase):
         popup.set_expanded(False, animate=False)
         self.assertEqual(popup.player_bar.cover.measure(Gtk.Orientation.HORIZONTAL, -1).natural, 64)
         self.assertEqual(popup.player_bar.cover.measure(Gtk.Orientation.VERTICAL, -1).natural, 64)
+
+
+class PlayerErrorTest(unittest.TestCase):
+    def _barra(self):
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gtk
+
+        if not Gtk.init_check():
+            self.skipTest("sem display gráfico")
+        from ytmtray.ui.player import PlayerBar
+
+        b = Backend()
+        b.queue = [Track("v", "Rape Me", "Nirvana")]
+        b.index = 0
+        return PlayerBar(
+            b,
+            on_open_tab=lambda *_: None,
+            on_toggle_expand=lambda: None,
+            on_state_changed=lambda: None,
+        )
+
+    def test_erro_amigavel_aparece_e_volta_ao_artista(self):
+        bar = self._barra()
+        bar.show_error("Não consegui tocar esta faixa")
+        self.assertEqual(bar.artist_lbl.get_text(), "Não consegui tocar esta faixa")
+        bar._tick()
+        self.assertEqual(bar.artist_lbl.get_text(), "Não consegui tocar esta faixa")
+        bar._error_ts = time.monotonic() - 6
+        bar._tick()
+        self.assertEqual(bar.artist_lbl.get_text(), "Nirvana")
+
+    def test_show_error_sanitiza_excecao_crua(self):
+        bar = self._barra()
+        bar.show_error("resolve: RuntimeError")
+        texto = bar.artist_lbl.get_text()
+        self.assertNotIn("RuntimeError", texto)
+        self.assertIn("Não consegui", texto)
 
 
 class PollingTest(unittest.TestCase):

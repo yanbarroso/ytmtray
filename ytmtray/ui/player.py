@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import time
 
 from gi.repository import Gdk, GLib, Gtk, Pango
@@ -10,6 +11,17 @@ from gi.repository import Gdk, GLib, Gtk, Pango
 from ..storage import DiskCoverCache
 from .common import _click, _fmt
 from .widgets import CoverImage
+
+_TECH_ERROR = re.compile(r"\b\w*(?:error|exception)\b|traceback", re.IGNORECASE)
+_ERROR_FALLBACK = "Não consegui concluir a ação"
+
+
+def _friendly_error(msg: str) -> str:
+    """Evita vazar nome de exceção/traceback cru no subtítulo do player."""
+    msg = (msg or "").strip()
+    if not msg or _TECH_ERROR.search(msg):
+        return _ERROR_FALLBACK
+    return msg
 
 
 class PlayerBar(Gtk.Box):
@@ -315,7 +327,7 @@ class PlayerBar(Gtk.Box):
     def _like_result(self, ok, wanted):
         if ok:
             return
-        self._show_error("Não consegui curtir (login?)")
+        self.show_error("Não consegui curtir (login?)")
         self._sync = True
         self.like_btn.set_active(not wanted)
         self._sync = False
@@ -351,7 +363,7 @@ class PlayerBar(Gtk.Box):
         return False
 
     def show_error(self, msg):
-        self._error_msg = msg[:100]
+        self._error_msg = _friendly_error(msg)[:100]
         self._error_ts = time.monotonic()
         self.artist_lbl.set_text(self._error_msg)
         self.artist_lbl.set_visible(True)

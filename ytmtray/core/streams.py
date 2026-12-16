@@ -13,11 +13,19 @@ import sys
 import threading
 import time
 
+_RESOLVE_ERROR_MSG = "Não consegui tocar esta faixa"
+
 
 def _ytdlp_path() -> str:
     """yt-dlp do venv (com plugin de PO token) ou o do PATH."""
     candidate = os.path.join(os.path.dirname(sys.executable), "yt-dlp")
     return candidate if os.path.exists(candidate) else "yt-dlp"
+
+
+def _log_detail(detail: str):
+    detail = " ".join(str(detail).split())
+    if detail:
+        print(f"ytmtray: falha ao resolver stream: {detail[:200]}", file=sys.stderr)
 
 
 class StreamResolver:
@@ -51,12 +59,19 @@ class StreamResolver:
                 timeout=45,
             )
             if proc.returncode != 0 or not proc.stdout:
-                raise RuntimeError((proc.stderr or "yt-dlp falhou")[:120])
+                raise RuntimeError(
+                    (proc.stderr or f"yt-dlp saiu com código {proc.returncode}")[:200]
+                )
             info = json.loads(proc.stdout)
             headers = info.get("http_headers") or {}
             return info["url"], headers.get("User-Agent", "")
+        except subprocess.TimeoutExpired:
+            _log_detail("timeout de 45s no yt-dlp")
+            self._fail(_RESOLVE_ERROR_MSG)
+            return None
         except Exception as exc:
-            self._fail(f"resolve: {type(exc).__name__}")
+            _log_detail(f"{type(exc).__name__}: {exc}")
+            self._fail(_RESOLVE_ERROR_MSG)
             return None
 
     def store(self, video_id: str, result):

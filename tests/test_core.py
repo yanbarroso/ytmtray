@@ -1,6 +1,8 @@
 """Testes de núcleo: parse, auth, threads e escrita atômica."""
 
+import io
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -67,6 +69,66 @@ class AuthArgsTest(unittest.TestCase):
         self.assertEqual(args, ["app", "-v"])
         self.assertEqual(query, "x")
         self.assertTrue(hidden)
+
+
+class StreamResolveErrorTest(unittest.TestCase):
+    def test_falha_do_ytdlp_nao_vaza_nome_da_excecao(self):
+        from ytmtray.core.streams import StreamResolver
+        from ytmtray.core.ytm import Track
+
+        msgs = []
+        resolver = StreamResolver(on_error=msgs.append)
+        proc = mock.Mock(
+            returncode=1, stdout="", stderr="ERROR: [youtube] sign in required\n"
+        )
+        err = io.StringIO()
+        with mock.patch("ytmtray.core.streams.subprocess.run", return_value=proc), \
+                mock.patch("sys.stderr", err):
+            self.assertIsNone(resolver.resolve(Track("v", "Rape Me")))
+        self.assertEqual(len(msgs), 1)
+        self.assertNotIn("RuntimeError", msgs[0])
+        self.assertNotIn("Error", msgs[0])
+        self.assertIn("Não consegui", msgs[0])
+        # o stderr técnico continua disponível para diagnóstico
+        self.assertIn("sign in required", err.getvalue())
+
+    def test_timeout_tambem_nao_vaza_excecao(self):
+        from ytmtray.core.streams import StreamResolver
+        from ytmtray.core.ytm import Track
+
+        msgs = []
+        resolver = StreamResolver(on_error=msgs.append)
+        with mock.patch(
+            "ytmtray.core.streams.subprocess.run",
+            side_effect=subprocess.TimeoutExpired(["yt-dlp"], 45),
+        ), mock.patch("sys.stderr", io.StringIO()):
+            self.assertIsNone(resolver.resolve(Track("v", "Rape Me")))
+        self.assertEqual(len(msgs), 1)
+        self.assertNotIn("TimeoutExpired", msgs[0])
+        self.assertIn("Não consegui", msgs[0])
+
+    def test_signal_de_erro_do_backend_chega_amigavel(self):
+        from ytmtray.core.ytm import Track
+
+        b = Backend()
+        received = []
+        b.connect("error", lambda _b, msg: received.append(msg))
+        proc = mock.Mock(returncode=1, stdout="", stderr="ERROR: unavailable\n")
+        with mock.patch("ytmtray.core.streams.subprocess.run", return_value=proc), \
+                mock.patch("sys.stderr", io.StringIO()):
+            self.assertIsNone(b.streams.resolve(Track("v", "Rape Me")))
+        loop = GLib.MainLoop()
+
+        def parar():
+            if received:
+                loop.quit()
+                return False
+            return True
+
+        GLib.timeout_add(10, parar)
+        GLib.timeout_add_seconds(1, lambda: (loop.quit(), False)[-1])
+        loop.run()
+        self.assertEqual(received, ["Não consegui tocar esta faixa"])
 
 
 class ThreadPoolTest(unittest.TestCase):
