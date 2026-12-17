@@ -457,6 +457,11 @@ class Backend(GObject.Object):
                     track.thumbnail = thumbs[-1].get("url", "")
                 names = [a.get("name", "") for a in info.get("artists") or []]
                 track.artist = ", ".join(n for n in names if n) or author
+                # a faixa nasceu sem thumbnail; com ela, o próximo snapshot
+                # busca a capa (o _cover_vid já foi marcado na troca)
+                current = self.current
+                if track.thumbnail and current is not None and current.video_id == track.video_id:
+                    self._cover_vid = ""
             except Exception:
                 pass
             GLib.idle_add(self.emit, "queue-changed")

@@ -235,10 +235,12 @@ class PlayerBar(Gtk.Box):
             self.artist_lbl.set_text(sub)
             self.artist_lbl.set_visible(bool(sub))
             if self._cover_for != track.video_id:
-                self._cover_for = track.video_id
-                # placeholder até a capa chegar; faixa sem capa fica só o ícone
-                self.cover.clear()
                 cached = self._cover_cache().load(f"cover-{track.video_id}.img")
+                if cached or track.thumbnail:
+                    # só avança quando há como obter a capa; sem thumbnail ainda
+                    # (ex.: play_uri preenchendo), tenta de novo no próximo tick
+                    self._cover_for = track.video_id
+                    self.cover.clear()
                 if cached:
                     self._set_cover(cached, track.video_id)
                 elif track.thumbnail:
@@ -246,6 +248,8 @@ class PlayerBar(Gtk.Box):
                         track.thumbnail,
                         lambda data, vid=track.video_id: self._set_cover(data, vid),
                     )
+                else:
+                    self.cover.clear()
             if track.video_id != self._progress_vid:
                 # trocou de faixa: zera barra e tempos até o mpv informar
                 self._progress_vid = track.video_id
@@ -341,11 +345,12 @@ class PlayerBar(Gtk.Box):
         )
 
     def _set_cover(self, data, video_id):
-        # cache em disco e artUrl no MPRIS moram no Backend (independem do
-        # popup aberto); aqui só exibe a capa do player.
+        # o Backend também grava cache e publica o artUrl no MPRIS: se o fetch
+        # dele falhou e este acertou, a tray recupera a capa sem esperar troca
         if self._cover_for != video_id:
             return
         self.cover.set_bytes(data)
+        self.backend._set_cover_data(video_id, data)
 
     def _on_seek(self, scale, scroll, value):
         if self.backend.duration > 0:
