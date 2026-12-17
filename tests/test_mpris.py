@@ -7,6 +7,8 @@ import unittest
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
+from gi.repository import GLib
+
 from ytmtray.backend import Backend, Track
 
 
@@ -55,3 +57,36 @@ class SnapshotTest(unittest.TestCase):
     def test_seek_emite_microssegundos(self):
         self.b.seek(12.5)
         self.assertEqual(self.events[-1], ("seek", 12500000))
+
+    def test_capa_buscada_sem_popup_e_ao_trocar_faixa(self):
+        import tempfile
+        from unittest import mock
+
+        pedidos = []
+        self.b.fetch_bytes = lambda url, cb: (pedidos.append(url), cb(b"img-" + url.encode()))
+        with tempfile.TemporaryDirectory() as tmp:
+            with mock.patch.object(GLib, "get_user_cache_dir", return_value=tmp):
+                self.b.queue = [
+                    Track("v1", "Song", "Art", duration=100, thumbnail="http://x/1"),
+                    Track("v2", "Song 2", "Art", duration=100, thumbnail="http://x/2"),
+                ]
+                self.b.index = 0
+                self.b.update_snapshot()
+                self.assertEqual(pedidos, ["http://x/1"])
+                self.assertIn(("title",), self.events)
+                self.assertTrue(os.path.exists(os.path.join(tmp, "ytmtray", "cover-v1.img")))
+                self.assertTrue(self.b.snapshot["art"].endswith("cover-v1.img"))
+
+                self.events.clear()
+                self.b.index = 1
+                self.b.update_snapshot()
+                self.assertEqual(pedidos, ["http://x/1", "http://x/2"])
+                self.assertTrue(self.b.snapshot["art"].endswith("cover-v2.img"))
+                self.assertIn(("title",), self.events)
+
+                # voltar para faixa com capa em cache não baixa de novo
+                self.events.clear()
+                self.b.index = 0
+                self.b.update_snapshot()
+                self.assertEqual(pedidos, ["http://x/1", "http://x/2"])
+                self.assertTrue(self.b.snapshot["art"].endswith("cover-v1.img"))

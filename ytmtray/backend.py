@@ -17,6 +17,7 @@ from gi.repository import GLib, GObject
 from .core.mixer import StreamVolume
 from .core.streams import StreamResolver, _ytdlp_path
 from .core.ytm import Track, YtmLibrary
+from .storage import DiskCoverCache
 
 CONFIG_DIR = os.path.expanduser(
     os.environ.get("YTMTRAY_CONFIG", "~/.config/ytmtray")
@@ -52,6 +53,8 @@ class Backend(GObject.Object):
         self._retried: set[str] = set()
         # callback opcional (mpris) para emitir PropertiesChanged
         self.mpris_hook = None
+        # video_id cuja capa já foi pedida (independe da visibilidade do popup)
+        self._cover_vid = ""
         self._mixer = StreamVolume(70)
         self._mixer.start()
         # resolução de streams (yt-dlp): estado mora no colaborador; aqui só
@@ -90,20 +93,27 @@ class Backend(GObject.Object):
     def update_snapshot(self):
         track = self.current
         prev = self.snapshot.copy()
+        vid = track.video_id if track else ""
         self.snapshot.update(
             title=track.title if track else "",
             artist=track.artist if track else "",
             album=track.album if track else "",
-            video_id=track.video_id if track else "",
+            video_id=vid,
             duration=self.duration,
             position=self.time_pos,
             playing=self.playing,
         )
+        cover_changed = vid != self._cover_vid
+        if cover_changed:
+            self._cover_vid = vid
+            # capa da faixa anterior não vale para a nova
+            self.snapshot["art"] = ""
+            self._fetch_cover(track)
         if not self.mpris_hook:
             return
         if prev["playing"] != self.snapshot["playing"]:
             self.mpris_hook("playback")
-        if any(
+        if cover_changed or any(
             prev[key] != self.snapshot[key]
             for key in ("title", "artist", "album", "video_id", "duration")
         ):
@@ -113,6 +123,35 @@ class Backend(GObject.Object):
         if vol != self._last_volume:
             self._last_volume = vol
             self.mpris_hook("volume")
+
+    def _cover_cache(self) -> DiskCoverCache:
+        return DiskCoverCache(
+            os.path.join(GLib.get_user_cache_dir(), "ytmtray"), "cover-*.img", 32
+        )
+
+    def _fetch_cover(self, track: Track | None):
+        """Busca a capa da faixa atual mesmo com o popup fechado."""
+        if track is None or not track.thumbnail:
+            return
+        vid = track.video_id
+        cached = self._cover_cache().load(f"cover-{vid}.img")
+        if cached:
+            self._set_cover_data(vid, cached)
+            return
+        self.fetch_bytes(track.thumbnail, lambda data, v=vid: self._set_cover_data(v, data))
+
+    def _set_cover_data(self, video_id: str, data: bytes):
+        track = self.current
+        if track is None or track.video_id != video_id:
+            return
+        path = self._cover_cache().store(f"cover-{video_id}.img", data)
+        if path is not None:
+            uri = (
+                GLib.filename_to_uri(path, None)
+                if hasattr(GLib, "filename_to_uri")
+                else "file://" + path
+            )
+            self.set_art(uri)
 
     def set_art(self, path: str):
         if self.snapshot.get("art") == path:

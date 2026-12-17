@@ -238,7 +238,10 @@ class PlayerBar(Gtk.Box):
                 self._cover_for = track.video_id
                 # placeholder até a capa chegar; faixa sem capa fica só o ícone
                 self.cover.clear()
-                if track.thumbnail:
+                cached = self._cover_cache().load(f"cover-{track.video_id}.img")
+                if cached:
+                    self._set_cover(cached, track.video_id)
+                elif track.thumbnail:
                     self.backend.fetch_bytes(
                         track.thumbnail,
                         lambda data, vid=track.video_id: self._set_cover(data, vid),
@@ -332,23 +335,17 @@ class PlayerBar(Gtk.Box):
         self.like_btn.set_active(not wanted)
         self._sync = False
 
+    def _cover_cache(self):
+        return DiskCoverCache(
+            os.path.join(GLib.get_user_cache_dir(), "ytmtray"), "cover-*.img", 32
+        )
+
     def _set_cover(self, data, video_id):
+        # cache em disco e artUrl no MPRIS moram no Backend (independem do
+        # popup aberto); aqui só exibe a capa do player.
         if self._cover_for != video_id:
             return
         self.cover.set_bytes(data)
-        # nome por faixa: artUrl igual em toda faixa nao recarrega a capa
-        # no indicador do painel (que compara a URL)
-        cache = DiskCoverCache(
-            os.path.join(GLib.get_user_cache_dir(), "ytmtray"), "cover-*.img", 32
-        )
-        path = cache.store(f"cover-{video_id}.img", data)
-        if path is not None:
-            uri = (
-                GLib.filename_to_uri(path, None)
-                if hasattr(GLib, "filename_to_uri")
-                else "file://" + path
-            )
-            self.backend.set_art(uri)
 
     def _on_seek(self, scale, scroll, value):
         if self.backend.duration > 0:
