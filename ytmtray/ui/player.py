@@ -345,9 +345,13 @@ class PlayerBar(Gtk.Box):
         )
 
     def _set_cover(self, data, video_id):
-        # o Backend também grava cache e publica o artUrl no MPRIS: se o fetch
-        # dele falhou e este acertou, a tray recupera a capa sem esperar troca
+        # cache em disco e artUrl no MPRIS moram no Backend (independem do
+        # popup aberto); aqui só exibe a capa do player. A guarda dupla cobre
+        # o fetch antigo chegando depois da troca para uma faixa sem capa.
+        current = self.backend.current
         if self._cover_for != video_id:
+            return
+        if current is None or current.video_id != video_id:
             return
         self.cover.set_bytes(data)
         self.backend._set_cover_data(video_id, data)
