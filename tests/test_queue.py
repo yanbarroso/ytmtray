@@ -64,14 +64,14 @@ class QueueLogicTest(unittest.TestCase):
         self.b.play_next(3)
         self.assertEqual(self.b.queue[2].title, "t3")
 
-    def test_next_wrap_e_shuffle(self):
+    def test_next_wrap(self):
         self.b.index = 3
         self.assertIsNone(self.b._next_index(wrap=False))
         self.assertEqual(self.b._next_index(wrap=True), 0)
+        # aleatório não sorteia no "próxima": segue a ordem da fila
         self.b.set_shuffle(True)
-        idx = self.b._next_index(wrap=False)
-        self.assertIn(idx, (0, 1, 2))
-        self.assertNotEqual(idx, self.b.index)
+        self.b.index = 0
+        self.assertEqual(self.b._next_index(wrap=False), 1)
 
     def test_repeat_cycle(self):
         self.assertEqual(self.b.cycle_repeat(), "all")
@@ -247,12 +247,12 @@ class QueueOrderTest(unittest.TestCase):
         b = Backend()
         b.check_auth = lambda _cb: None
         b._play_index = lambda i: None
-        b.queue = [Track(f"v{i}", f"t{i}") for i in range(4)]
-        b.index = 1
         popup = Popup(None, b)
         # o Popup restaura shuffle/repeat do state.json real da máquina;
-        # fixa para o teste não depender do ambiente
+        # fixa para o teste não depender do ambiente (shuffle reordena a fila)
         b.set_shuffle(False)
+        b.queue = [Track(f"v{i}", f"t{i}") for i in range(4)]
+        b.index = 1
         popup.tab("queue")
         popup.tab("queue").refresh()
 
@@ -286,46 +286,70 @@ class QueueOrderTest(unittest.TestCase):
         self.assertEqual(titulos()[b.index + 1], b.queue[prox].title)
 
 
-class SmartShuffleTest(unittest.TestCase):
-    """Embaralhar inteligente: ouve tudo antes de repetir (R13)."""
+class ShuffleQueueTest(unittest.TestCase):
+    """⇄ gera uma fila nova: atual na frente, resto embaralhado, próxima segue a ordem."""
 
     def setUp(self):
         self.b = Backend()
         self.b._start_stream = lambda stream, track: None
-        tracks = [Track(f"v{i}", f"t{i}") for i in range(4)]
-        for t in tracks:
+        self.tracks = [Track(f"v{i}", f"t{i}") for i in range(6)]
+        for t in self.tracks:
             self.b._store_stream(t.video_id, (f"http://stream/{t.video_id}", "ua"))
+
+    def test_fila_embaralhada_mantem_todas_e_a_escolhida_na_frente(self):
         self.b.set_shuffle(True)
-        self.b.set_queue(list(tracks), 0)
+        self.b.set_queue(list(self.tracks), 0)
+        self.assertEqual(self.b.index, 0)
+        self.assertEqual(self.b.queue[0].video_id, "v0")
+        self.assertEqual(
+            sorted(t.video_id for t in self.b.queue),
+            sorted(t.video_id for t in self.tracks),
+        )
 
-    def test_toca_tudo_antes_de_repetir(self):
-        visitados = [self.b.index]
-        for _ in range(3):
+    def test_start_escolhido_vira_a_primeira(self):
+        self.b.set_shuffle(True)
+        self.b.set_queue(list(self.tracks), 3)
+        self.assertEqual(self.b.queue[0].video_id, "v3")
+        self.assertEqual(self.b.index, 0)
+
+    def test_next_segue_a_ordem_da_fila(self):
+        self.b.set_shuffle(True)
+        self.b.set_queue(list(self.tracks), 0)
+        ordem = [t.video_id for t in self.b.queue]
+        for i in range(1, len(ordem)):
             self.b.next()
-            visitados.append(self.b.index)
-        self.assertEqual(sorted(visitados), [0, 1, 2, 3])
+            self.assertEqual(self.b.index, i)
+            self.assertEqual(self.b.queue[self.b.index].video_id, ordem[i])
 
-    def test_ciclo_recomeca_sem_repetir_a_atual(self):
-        for _ in range(4):
-            self.b.next()
-        # esgotou e recomeçou: só a atual está marcada
-        self.assertEqual(len(self.b._played), 2)
-        anterior = self.b.index
-        for _ in range(8):
-            self.b.next()
-            self.assertNotEqual(self.b.index, anterior)
-            anterior = self.b.index
+    def test_ligar_shuffle_reordena_sem_trocar_a_faixa(self):
+        self.b.set_queue(list(self.tracks), 2)
+        atual = self.b.queue[self.b.index].video_id
+        self.b.set_shuffle(True)
+        self.assertEqual(self.b.index, 0)
+        self.assertEqual(self.b.queue[0].video_id, atual)
+        self.assertEqual(len(self.b.queue), len(self.tracks))
 
-    def test_prioriza_a_unica_nao_tocada(self):
-        self.b.index = 0
-        self.b._played = {"v1", "v2"}
-        self.assertEqual(self.b._next_index(wrap=False), 3)
+    def test_fim_da_fila_com_shuffle_recomeca(self):
+        self.b.set_shuffle(True)
+        self.b.set_queue(list(self.tracks), 0)
+        self.b.index = len(self.b.queue) - 1
+        self.assertEqual(self.b._next_index(wrap=False), 0)
 
-    def test_fila_nova_reseta_historico(self):
-        self.b.next()
-        self.assertTrue(self.b._played)
-        novas = [Track(f"n{i}", f"n{i}") for i in range(2)]
-        for t in novas:
-            self.b._store_stream(t.video_id, (f"http://stream/{t.video_id}", "ua"))
-        self.b.set_queue(novas, 0)
-        self.assertEqual(self.b._played, {"n0"})
+    def test_play_tracks_liga_o_modo(self):
+        self.b.play_tracks(list(self.tracks), shuffle=True)
+        self.assertTrue(self.b.shuffle)
+        self.assertEqual(len(self.b.queue), len(self.tracks))
+        self.assertEqual(self.b.index, 0)
+
+    def test_tocar_ordenado_respeita_o_toggle(self):
+        self.b.set_shuffle(False)
+        self.b.play_tracks(list(self.tracks), shuffle=False)
+        self.assertEqual(
+            [t.video_id for t in self.b.queue],
+            [t.video_id for t in self.tracks],
+        )
+        self.b.set_shuffle(True)
+        self.b.play_tracks(list(self.tracks), shuffle=False)
+        self.assertTrue(self.b.shuffle)
+        self.assertEqual(self.b.queue[0].video_id, "v0")
+        self.assertEqual(len(self.b.queue), len(self.tracks))

@@ -7,6 +7,7 @@ para a thread principal por GObject signals (que o GTK já despacha no loop).
 from __future__ import annotations
 
 import os
+import random
 import sys
 import threading
 import urllib.request
@@ -66,9 +67,6 @@ class Backend(GObject.Object):
         self._generation = 0
         self.repeat = "off"
         self.shuffle = False
-        # video_ids já iniciados na geração atual da fila (embaralhar
-        # inteligente: prioriza o que ainda não tocou; ver R13)
-        self._played: set[str] = set()
         self._last_volume = 70
         self._liked: set[str] = set()
         # cliente do YouTube Music: busca, playlists e paginação vivem no
@@ -238,7 +236,6 @@ class Backend(GObject.Object):
         """Toca a faixa e monta a fila com as sugestões do YouTube Music."""
         self.queue = [track]
         self.index = 0
-        self._played = set()
         self.emit("queue-changed")
         self._play_index(0)
 
@@ -266,11 +263,9 @@ class Backend(GObject.Object):
     def play_tracks(self, tracks, shuffle: bool = False):
         if not tracks:
             return
+        # ⇄ liga o modo aleatório; "Tocar" não desliga o toggle
         if shuffle:
-            import random
-
-            tracks = list(tracks)
-            random.shuffle(tracks)
+            self.shuffle = True
         self.set_queue(tracks, 0)
 
     def fetch_bytes(self, url: str, done):
@@ -374,20 +369,29 @@ class Backend(GObject.Object):
     def play_now(self, track: Track):
         self.queue = [track]
         self.index = 0
-        self._played = set()
         self.emit("queue-changed")
         self._play_index(0)
 
     def set_queue(self, tracks: list[Track], start: int = 0):
         self.queue = list(tracks)
-        self._played = set()
         if not tracks:
             self.index = -1
             self.emit("queue-changed")
             return
-        self.index = max(0, min(start, len(tracks) - 1))
+        start = max(0, min(start, len(tracks) - 1))
+        if self.shuffle and len(tracks) > 1:
+            start = self._shuffle_from(start)
+        self.index = start
         self.emit("queue-changed")
         self._play_index(self.index)
+
+    def _shuffle_from(self, start: int) -> int:
+        """Nova fila: a faixa escolhida vira a primeira e o resto vem embaralhado."""
+        atual = self.queue[start]
+        resto = [t for i, t in enumerate(self.queue) if i != start]
+        random.shuffle(resto)
+        self.queue = [atual] + resto
+        return 0
 
     def enqueue(self, track: Track):
         if not self.queue:
@@ -498,24 +502,10 @@ class Backend(GObject.Object):
         n = len(self.queue)
         if n == 0:
             return None
-        if self.shuffle and n > 1:
-            import random
-
-            # embaralhar inteligente: prioriza o que ainda não tocou (R13)
-            tocadas = self._played
-            opcoes = [
-                i for i in range(n)
-                if i != self.index and self.queue[i].video_id not in tocadas
-            ]
-            if not opcoes:
-                # ouviu tudo: recomeça o ciclo sem repetir a atual em seguida
-                atual = self.queue[self.index].video_id if 0 <= self.index < n else ""
-                self._played = {atual} if atual else set()
-                opcoes = [i for i in range(n) if i != self.index]
-            return random.choice(opcoes)
         if self.index + 1 < n:
             return self.index + 1
-        return 0 if wrap else None
+        # aleatório segue a ordem da fila embaralhada; no fim, recomeça
+        return 0 if (wrap or self.shuffle) else None
 
     def previous(self):
         if self.index > 0:
@@ -532,12 +522,17 @@ class Backend(GObject.Object):
         return self.repeat
 
     def set_shuffle(self, on: bool):
-        self.shuffle = bool(on)
+        on = bool(on)
+        if on and not self.shuffle and len(self.queue) > 1 and self.index >= 0:
+            # vira uma fila nova: a faixa atual toca primeiro, o resto segue
+            self.index = self._shuffle_from(self.index)
+            self.emit("queue-changed")
+            self.prefetch(self.queue[1:3])
+        self.shuffle = on
 
     def clear_queue(self):
         self.queue = []
         self.index = -1
-        self._played = set()
         if self._mpv:
             try:
                 self._mpv.command("stop")
@@ -696,8 +691,6 @@ class Backend(GObject.Object):
         if not (0 <= index < len(self.queue)):
             return
         track = self.queue[index]
-        # conta como tocada ao começar (vale pular manual também; ver R13)
-        self._played.add(track.video_id)
         self._generation += 1
         generation = self._generation
 
