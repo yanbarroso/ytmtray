@@ -52,6 +52,8 @@ class Backend(GObject.Object):
         self._bytes_lock = threading.Lock()
         # faixas cujo stream já foi re-resolvido uma vez após erro
         self._retried: set[str] = set()
+        # faixas que falharam ao resolver nesta fila (pula indisponível)
+        self._unplayable: set[str] = set()
         # callback opcional (mpris) para emitir PropertiesChanged
         self.mpris_hook = None
         # video_id cuja capa já foi pedida (independe da visibilidade do popup)
@@ -234,6 +236,7 @@ class Backend(GObject.Object):
 
     def play_radio(self, track: Track):
         """Toca a faixa e monta a fila com as sugestões do YouTube Music."""
+        self._unplayable.clear()
         self.queue = [track]
         self.index = 0
         self.emit("queue-changed")
@@ -264,9 +267,11 @@ class Backend(GObject.Object):
         if not tracks:
             return
         # ⇄ liga o modo aleatório; "Tocar" não desliga o toggle
+        start = 0
         if shuffle:
             self.shuffle = True
-        self.set_queue(tracks, 0)
+            start = random.randrange(len(tracks))
+        self.set_queue(tracks, start)
 
     def fetch_bytes(self, url: str, done):
         if not url:
@@ -367,6 +372,7 @@ class Backend(GObject.Object):
 
     # comandos
     def play_now(self, track: Track):
+        self._unplayable.clear()
         self.queue = [track]
         self.index = 0
         self.emit("queue-changed")
@@ -374,6 +380,7 @@ class Backend(GObject.Object):
 
     def set_queue(self, tracks: list[Track], start: int = 0):
         self.queue = list(tracks)
+        self._unplayable.clear()
         if not tracks:
             self.index = -1
             self.emit("queue-changed")
@@ -533,6 +540,7 @@ class Backend(GObject.Object):
     def clear_queue(self):
         self.queue = []
         self.index = -1
+        self._unplayable.clear()
         if self._mpv:
             try:
                 self._mpv.command("stop")
@@ -696,6 +704,7 @@ class Backend(GObject.Object):
 
         cached = self._cached_stream(track.video_id)
         if cached:
+            self._unplayable.clear()
             self._start_stream(cached, track)
             self.prefetch(self.queue[index + 1 : index + 3])
             return
@@ -709,19 +718,42 @@ class Backend(GObject.Object):
                 pass
 
         def work():
-            result = self._resolve_cached(track)
-            if not result:
-                return
+            result = self._resolve_cached(track, notify=False)
 
             def apply():
                 if generation == self._generation:
-                    self._start_stream(result, track)
-                    self.prefetch(self.queue[self.index + 1 : self.index + 3])
+                    if result:
+                        self._unplayable.clear()
+                        self._start_stream(result, track)
+                        self.prefetch(self.queue[self.index + 1 : self.index + 3])
+                    else:
+                        self._skip_unplayable(track)
                 return False
 
             GLib.idle_add(apply)
 
         self._io_pool.submit(work)
+
+    def _skip_unplayable(self, track: Track):
+        """Faixa indisponível não trava a fila: pula para a próxima que toca."""
+        self._unplayable.add(track.video_id)
+        n = len(self.queue)
+        wrap = self.shuffle or self.repeat == "all"
+        idx = self.index
+        for _ in range(n):
+            if idx + 1 < n:
+                idx += 1
+            elif wrap:
+                idx = 0
+            else:
+                break
+            if self.queue[idx].video_id not in self._unplayable:
+                self.index = idx
+                self.emit("queue-changed")
+                self._play_index(idx)
+                return
+        self._unplayable.clear()
+        self.emit("error", "Não consegui tocar esta faixa")
 
     def _start_stream(self, stream, track: Track):
         url, user_agent = stream

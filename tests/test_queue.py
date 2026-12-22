@@ -4,6 +4,7 @@ import os
 import sys
 import time
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
@@ -196,6 +197,48 @@ class QueueLogicTest(unittest.TestCase):
         self.assertEqual(calls, ["v2"])
 
 
+class UnplayableSkipTest(unittest.TestCase):
+    def _run_until(self, cond):
+        loop = GLib.MainLoop()
+
+        def esperar():
+            if cond():
+                loop.quit()
+                return False
+            return True
+
+        GLib.timeout_add(10, esperar)
+        GLib.timeout_add_seconds(2, loop.quit)
+        loop.run()
+
+    def test_pula_faixa_indisponivel(self):
+        b = Backend()
+        b.queue = [Track("ruim", "ruim"), Track("boa", "boa")]
+        b.index = 0
+        tocadas, erros = [], []
+        b._resolve_cached = lambda track, notify=True: (
+            None if track.video_id == "ruim" else ("http://ok", "ua"))
+        b._start_stream = lambda stream, track: tocadas.append(track.video_id)
+        b.connect("error", lambda _b, msg: erros.append(msg))
+        b._play_index(0)
+        self._run_until(lambda: bool(tocadas))
+        self.assertEqual(tocadas, ["boa"])
+        self.assertEqual(b.index, 1)
+        self.assertEqual(erros, [])
+
+    def test_todas_indisponiveis_mostra_erro_uma_vez(self):
+        b = Backend()
+        b.queue = [Track("a", "a"), Track("b", "b")]
+        b.index = 0
+        erros = []
+        b._resolve_cached = lambda track, notify=True: None
+        b._start_stream = lambda stream, track: None
+        b.connect("error", lambda _b, msg: erros.append(msg))
+        b._play_index(0)
+        self._run_until(lambda: bool(erros))
+        self.assertEqual(erros, ["Não consegui tocar esta faixa"])
+
+
 class QueueOrderTest(unittest.TestCase):
     def test_play_radio_anexa_sem_apagar_mudancas_da_fila(self):
         import threading
@@ -340,6 +383,13 @@ class ShuffleQueueTest(unittest.TestCase):
         self.assertTrue(self.b.shuffle)
         self.assertEqual(len(self.b.queue), len(self.tracks))
         self.assertEqual(self.b.index, 0)
+
+    def test_shuffle_escolhe_inicio_aleatorio(self):
+        with mock.patch("ytmtray.backend.random.randrange", return_value=4):
+            self.b.play_tracks(list(self.tracks), shuffle=True)
+        self.assertEqual(self.b.queue[0].video_id, "v4")
+        self.assertEqual(sorted(t.video_id for t in self.b.queue),
+                         sorted(t.video_id for t in self.tracks))
 
     def test_tocar_ordenado_respeita_o_toggle(self):
         self.b.set_shuffle(False)

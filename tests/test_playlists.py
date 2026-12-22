@@ -399,3 +399,38 @@ class ShuffleCacheTest(unittest.TestCase):
         popup = Popup(None, b)
         popup.tab("library").shuffle({"id": "P", "title": "Grande"})
         self.assertEqual(pedidos, [("P", 0, 100)])
+
+    def test_botao_shuffle_da_lista_dispara_shuffle(self):
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gtk
+
+        if not Gtk.init_check():
+            self.skipTest("sem display gráfico")
+
+        from ytmtray.ui import Popup
+
+        b = Backend()
+        b.check_auth = lambda _cb: None
+        popup = Popup(None, b)
+        tab = popup.tab("library")
+        chamadas = []
+        tab.shuffle = lambda item: chamadas.append(item)
+        row = tab._playlist_row({"id": "P", "title": "Grande", "count": 5})
+
+        def achar_botao(w):
+            if isinstance(w, Gtk.Button):
+                return w
+            c = w.get_first_child()
+            while c:
+                achado = achar_botao(c)
+                if achado:
+                    return achado
+                c = c.get_next_sibling()
+            return None
+
+        botao = achar_botao(row)
+        self.assertIsNotNone(botao)
+        botao.emit("clicked")
+        self.assertEqual([i["id"] for i in chamadas], ["P"])

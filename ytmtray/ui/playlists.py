@@ -297,7 +297,7 @@ class PlaylistsTab(Gtk.Box):
             subtitle=subtitle,
             icon_name="playlist-symbolic",
             on_click=lambda it=item: self.open_playlist(it),
-            on_shuffle=lambda it=item: self._pl_shuffle(it),
+            on_shuffle=lambda it=item: self.shuffle(it),
         )
         # disco antes da rede; só linhas renderizadas baixam capa
         data = self._pl_covers().load(f"pl-{pid}.img")
