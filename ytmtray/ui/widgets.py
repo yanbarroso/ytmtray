@@ -18,6 +18,7 @@ def make_scrolled(child: Gtk.Widget) -> Gtk.ScrolledWindow:
     sw = Gtk.ScrolledWindow()
     sw.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
     sw.set_vexpand(True)
+    sw.set_overflow(Gtk.Overflow.HIDDEN)
     sw.set_child(child)
     return sw
 

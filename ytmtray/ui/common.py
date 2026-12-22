@@ -146,8 +146,8 @@ listview.track-list > row:hover {
 .toggle-accent:checked { color: @accent_color; }
 .like-btn { opacity: 0.55; }
 .like-btn:checked { opacity: 1; color: @accent_color; }
-.fade-bottom {
-  background: linear-gradient(to bottom, transparent, @theme_bg_color);
+scrolledwindow {
+  border-radius: 12px;
 }
 .dragging { opacity: 0.5; }
 """

@@ -327,6 +327,10 @@ class QueueOrderTest(unittest.TestCase):
         self.assertEqual(titulos(), ["t3", "t0", "t1", "t2"])
         prox = b._next_index(wrap=False)
         self.assertEqual(titulos()[b.index + 1], b.queue[prox].title)
+        # sem overlay de fade: a área rolável recorta os cantos arredondados
+        scrolled = popup.tab("queue").get_last_child()
+        self.assertIsInstance(scrolled, Gtk.ScrolledWindow)
+        self.assertEqual(scrolled.get_overflow(), Gtk.Overflow.HIDDEN)
 
 
 class ShuffleQueueTest(unittest.TestCase):

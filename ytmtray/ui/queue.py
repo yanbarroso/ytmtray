@@ -47,15 +47,7 @@ class QueueTab(Gtk.Box):
         target.connect("drop", self._on_queue_drop)
         self.queue_list.add_controller(target)
 
-        overlay = Gtk.Overlay()
-        overlay.set_child(make_scrolled(self.queue_list))
-        fade = Gtk.Box()
-        fade.add_css_class("fade-bottom")
-        fade.set_size_request(-1, 24)
-        fade.set_valign(Gtk.Align.END)
-        fade.set_can_target(False)
-        overlay.add_overlay(fade)
-        self.append(overlay)
+        self.append(make_scrolled(self.queue_list))
 
     def _make_draggable(self, row, index):
         src = Gtk.DragSource.new()
