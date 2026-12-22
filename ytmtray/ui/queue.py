@@ -109,6 +109,7 @@ class QueueTab(Gtk.Box):
                 playing=(i == current),
                 on_play=lambda i=i: self.backend.set_queue(self.backend.queue, i),
                 actions=actions,
+                cover=True,
             )
             row = wrap_row(widget, css_class="queue-row")
             self._make_draggable(row, i)

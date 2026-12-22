@@ -235,7 +235,8 @@ class TrackRow(Gtk.Box):
         self._track = track
         if on_play is not None:
             self._on_play = on_play
-        self._eq.set_visible(bool(playing))
+        # com capa, a própria capa marca a faixa atual (sem ícone de eq)
+        self._eq.set_visible(bool(playing) and self._cover is None)
         self._title.remove_css_class("song-title")
         self._title.remove_css_class("playing-title")
         self._title.add_css_class("playing-title" if playing else "song-title")

@@ -375,8 +375,8 @@ class SearchTab(Gtk.Box):
                      cover=False):
         """Constrói o componente único TrackRow com ações padrão e menu ⋯.
 
-        ``cover`` liga a capa nas linhas de música da busca (fila e detalhe
-        de playlist continuam só texto, por densidade e custo).
+        ``cover`` liga a capa (capa 40px com cache em disco) nas linhas de
+        música da busca, do detalhe de playlist e da fila.
         """
         if actions is None:
             actions = [

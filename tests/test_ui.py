@@ -196,7 +196,7 @@ class UiWidgetsTest(unittest.TestCase):
         row = popup.tab("search").search_list.get_first_child().get_child()
         self.assertIsNone(row.cover._raw_data)
 
-    def test_musicas_da_busca_mostram_capa_e_fila_nao(self):
+    def test_musicas_da_busca_e_fila_mostram_capa(self):
         import gi
 
         gi.require_version("Gtk", "4.0")
@@ -249,13 +249,20 @@ class UiWidgetsTest(unittest.TestCase):
             popup.tab("search").search_list.get_first_child().get_next_sibling().get_child())
         self.assertTrue(sem_capa is None or sem_capa._raw_data is None)
 
-        # fila continua só texto (densidade + custo do rebuild integral)
+        # fila também mostra capa; sem ícone de equalizador na faixa atual
         b.queue = list(tracks)
         b.index = 0
         popup.tab("queue")
         popup.tab("queue").refresh()
         fila = popup.tab("queue").queue_list.get_first_child().get_child()
-        self.assertIsNone(capa_da_linha(fila))
+        capa_fila = capa_da_linha(fila)
+        self.assertIsNotNone(capa_fila)
+        self.assertIsNotNone(capa_fila._raw_data)
+        self.assertFalse(fila._eq.get_visible())
+        self.assertTrue(fila._title.has_css_class("playing-title"))
+        sem_capa_fila = capa_da_linha(
+            popup.tab("queue").queue_list.get_first_child().get_next_sibling().get_child())
+        self.assertTrue(sem_capa_fila is None or sem_capa_fila._raw_data is None)
 
     def test_busca_avisa_enquanto_o_resto_carrega(self):
         import gi
