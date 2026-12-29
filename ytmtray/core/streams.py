@@ -39,6 +39,8 @@ class StreamResolver:
         self._streams: dict[str, tuple[str, str, float]] = {}
         # video_id -> {"event": Event, "notify": bool, "result": resultado}
         self._inflight: dict[str, dict] = {}
+        # video_ids já submetidos ao pool mas ainda não em resolve_cached
+        self._prefetch_pending: set[str] = set()
         self._inflight_lock = threading.Lock()
         # ordem de locks: _inflight_lock -> _cache_lock (nunca o contrário)
         self._cache_lock = threading.Lock()
@@ -144,15 +146,33 @@ class StreamResolver:
             self._fail(_RESOLVE_ERROR_MSG)
         return result
 
-    def prefetch(self, tracks):
+    def prefetch(self, tracks, *, allow=None, token=None):
         """Resolve URLs em background para tocar sem espera."""
         if self._pool is None:
             return
         for track in tracks:
             if not track or self.cached(track.video_id):
                 continue
+            vid = track.video_id
+            key = (vid, token)
             with self._inflight_lock:
-                if track.video_id in self._inflight:
+                if vid in self._inflight or key in self._prefetch_pending:
                     continue
-            # falha especulativa não vira erro na UI: só loga no stderr
-            self._pool.submit(self.resolve_cached, track, notify=False)
+                self._prefetch_pending.add(key)
+
+            def task(t=track, k=key):
+                try:
+                    if allow is not None and not allow():
+                        return
+                    # falha especulativa não vira erro na UI: só loga no stderr
+                    self.resolve_cached(t, notify=False)
+                finally:
+                    with self._inflight_lock:
+                        self._prefetch_pending.discard(k)
+
+            try:
+                self._pool.submit(task)
+            except Exception:
+                with self._inflight_lock:
+                    self._prefetch_pending.discard(key)
+                raise

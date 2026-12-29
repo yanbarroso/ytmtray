@@ -10,7 +10,6 @@ import os
 import random
 import sys
 import threading
-import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 
 from gi.repository import GLib, GObject
@@ -243,8 +242,7 @@ class Backend(GObject.Object):
         self._retried.clear()
         self.queue = [track]
         self.index = 0
-        self.emit("queue-changed")
-        self._play_index(0)
+        self._play_and_emit(0)
 
         def work():
             return self.ytm.watch_playlist_tracks(track.video_id)
@@ -291,6 +289,8 @@ class Backend(GObject.Object):
             self._bytes_inflight[url] = [done] if done else []
 
         def run():
+            import urllib.request
+
             try:
                 with urllib.request.urlopen(url, timeout=15) as resp:
                     data = resp.read()
@@ -386,8 +386,7 @@ class Backend(GObject.Object):
         self._retried.clear()
         self.queue = [track]
         self.index = 0
-        self.emit("queue-changed")
-        self._play_index(0)
+        self._play_and_emit(0)
 
     def set_queue(self, tracks: list[Track], start: int = 0):
         if not tracks:
@@ -400,8 +399,7 @@ class Backend(GObject.Object):
         if self.shuffle and len(tracks) > 1:
             start = self._shuffle_from(start)
         self.index = start
-        self.emit("queue-changed")
-        self._play_index(self.index)
+        self._play_and_emit(self.index)
 
     def _shuffle_from(self, start: int) -> int:
         """Nova fila: a faixa escolhida vira a primeira e o resto vem embaralhado."""
@@ -428,19 +426,21 @@ class Backend(GObject.Object):
             self.index -= 1
         elif was_current:
             self.index = min(index, len(self.queue) - 1)
-        self.emit("queue-changed")
-        if was_current:
-            if self.queue:
-                self._play_index(self.index)
-            else:
-                # nada mais na fila: invalida resolve em voo e para a faixa removida
-                self._generation += 1
-                self.index = -1
-                if self._mpv:
-                    try:
-                        self._mpv.command("stop")
-                    except Exception:
-                        pass
+        try:
+            if was_current:
+                if self.queue:
+                    self._play_index(self.index)
+                else:
+                    # nada mais na fila: invalida resolve em voo e para a faixa removida
+                    self._generation += 1
+                    self.index = -1
+                    if self._mpv:
+                        try:
+                            self._mpv.command("stop")
+                        except Exception:
+                            pass
+        finally:
+            self.emit("queue-changed")
 
     def move(self, src: int, dst: int):
         n = len(self.queue)
@@ -523,8 +523,7 @@ class Backend(GObject.Object):
         idx = self._next_index(wrap=False)
         if idx is not None:
             self.index = idx
-            self.emit("queue-changed")
-            self._play_index(self.index)
+            self._play_and_emit(self.index)
 
     def _next_index(self, wrap: bool):
         n = len(self.queue)
@@ -538,8 +537,7 @@ class Backend(GObject.Object):
     def previous(self):
         if self.index > 0:
             self.index -= 1
-            self.emit("queue-changed")
-            self._play_index(self.index)
+            self._play_and_emit(self.index)
 
     def set_repeat(self, mode: str):
         if mode in ("off", "all", "one"):
@@ -675,8 +673,7 @@ class Backend(GObject.Object):
             if idx is None:
                 return False
             self.index = idx
-            self.emit("queue-changed")
-            self._play_index(self.index)
+            self._play_and_emit(self.index)
             return False
 
         GLib.idle_add(advance)
@@ -723,7 +720,15 @@ class Backend(GObject.Object):
 
     def prefetch(self, tracks):
         """Resolve URLs em background para tocar sem espera."""
-        self.streams.prefetch(tracks)
+        gen = self._generation
+        self.streams.prefetch(tracks, allow=lambda: gen == self._generation, token=gen)
+
+    def _play_and_emit(self, index: int):
+        """Toca e avisa a fila; o aviso sai mesmo se tocar falhar."""
+        try:
+            self._play_index(index)
+        finally:
+            self.emit("queue-changed")
 
     def _play_index(self, index: int):
         if not (0 <= index < len(self.queue)):
@@ -747,6 +752,8 @@ class Backend(GObject.Object):
                 pass
 
         def work():
+            if generation != self._generation:
+                return
             result = self._resolve_cached(track, notify=False)
 
             def apply():
@@ -777,8 +784,7 @@ class Backend(GObject.Object):
                 break
             if self.queue[idx].video_id not in self._unplayable:
                 self.index = idx
-                self.emit("queue-changed")
-                self._play_index(idx)
+                self._play_and_emit(idx)
                 return
         self._unplayable.clear()
         self.emit("error", "Não consegui tocar esta faixa")

@@ -188,12 +188,14 @@ class UiWidgetsTest(unittest.TestCase):
         popup.tab("search")._render_results()
 
         row = popup.tab("search").search_list.get_first_child().get_child()
-        self.assertIsNotNone(row.cover._raw_data)
+        self.assertIsNotNone(row.cover._pic.get_paintable())
+        self.assertIsNone(row.cover._raw_data)
 
         # sem cover: mantém o ícone genérico
         popup.tab("search")._results = [("Outro", "UC456", "")]
         popup.tab("search")._render_results()
         row = popup.tab("search").search_list.get_first_child().get_child()
+        self.assertIsNone(row.cover._pic.get_paintable())
         self.assertIsNone(row.cover._raw_data)
 
     def test_musicas_da_busca_e_fila_mostram_capa(self):
@@ -244,10 +246,11 @@ class UiWidgetsTest(unittest.TestCase):
 
         capa = capa_da_linha(popup.tab("search").search_list.get_first_child().get_child())
         self.assertIsNotNone(capa)
-        self.assertIsNotNone(capa._raw_data)
+        self.assertIsNotNone(capa._pic.get_paintable())
+        self.assertIsNone(capa._raw_data)
         sem_capa = capa_da_linha(
             popup.tab("search").search_list.get_first_child().get_next_sibling().get_child())
-        self.assertTrue(sem_capa is None or sem_capa._raw_data is None)
+        self.assertTrue(sem_capa is None or sem_capa._pic.get_paintable() is None)
 
         # fila também mostra capa; sem ícone de equalizador na faixa atual
         b.queue = list(tracks)
@@ -257,12 +260,13 @@ class UiWidgetsTest(unittest.TestCase):
         fila = popup.tab("queue").queue_list.get_first_child().get_child()
         capa_fila = capa_da_linha(fila)
         self.assertIsNotNone(capa_fila)
-        self.assertIsNotNone(capa_fila._raw_data)
+        self.assertIsNotNone(capa_fila._pic.get_paintable())
+        self.assertIsNone(capa_fila._raw_data)
         self.assertFalse(fila._eq.get_visible())
         self.assertTrue(fila._title.has_css_class("playing-title"))
         sem_capa_fila = capa_da_linha(
             popup.tab("queue").queue_list.get_first_child().get_next_sibling().get_child())
-        self.assertTrue(sem_capa_fila is None or sem_capa_fila._raw_data is None)
+        self.assertTrue(sem_capa_fila is None or sem_capa_fila._pic.get_paintable() is None)
 
     def test_busca_avisa_enquanto_o_resto_carrega(self):
         import gi
@@ -368,6 +372,119 @@ class UiWidgetsTest(unittest.TestCase):
         popup.set_expanded(False, animate=False)
         self.assertEqual(popup.player_bar.cover.measure(Gtk.Orientation.HORIZONTAL, -1).natural, 64)
         self.assertEqual(popup.player_bar.cover.measure(Gtk.Orientation.VERTICAL, -1).natural, 64)
+
+    def test_refresh_da_fila_nao_retem_geracoes_antigas(self):
+        import gc
+        import weakref
+
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gtk
+
+        if not Gtk.init_check():
+            self.skipTest("sem display gráfico")
+
+        from ytmtray.ui import Popup
+
+        b = Backend()
+        b.check_auth = lambda _cb: None
+        b._play_index = lambda _i: None
+        b.fetch_bytes = lambda url, cb: None
+        popup = Popup(None, b)
+        qt = popup.tab("queue")
+        gens = []
+        for gen in range(3):
+            b.queue = [
+                Track(f"g{gen}v{i}", f"g{gen}t{i}", thumbnail="http://x/capa.jpg")
+                for i in range(50)
+            ]
+            b.index = 0
+            qt.refresh()
+            refs = []
+            child = qt.queue_list.get_first_child()
+            while child:
+                refs.append(weakref.ref(child))
+                child = child.get_next_sibling()
+            gens.append(refs)
+            gc.collect()
+            self.assertEqual(len(refs), 50)
+            self.assertEqual(sum(1 for r in refs if r() is not None), 50)
+            self.assertLessEqual(
+                sum(sum(1 for r in g if r() is not None) for g in gens), 50
+            )
+        b.queue = []
+        b.index = -1
+        qt.refresh()
+        gc.collect()
+        self.assertEqual(sum(sum(1 for r in g if r() is not None) for g in gens), 0)
+
+    def test_fila_caminhos_rapidos_preservam_estado_e_indices(self):
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gtk
+
+        if not Gtk.init_check():
+            self.skipTest("sem display gráfico")
+
+        from ytmtray.ui import Popup
+
+        b = Backend()
+        b.check_auth = lambda _cb: None
+        b._play_index = lambda _i: None
+        b.fetch_bytes = lambda url, cb: None
+        popup = Popup(None, b)
+        qt = popup.tab("queue")
+        tracks = [Track(f"v{i}", f"t{i}") for i in range(3)]
+        b.queue = list(tracks)
+        b.index = 0
+        qt.refresh()
+        rows = list(qt._rows)
+
+        def tips(row):
+            box = row.get_child()._actions_box
+            out = []
+            c = box.get_first_child()
+            while c:
+                out.append(c.get_tooltip_text())
+                c = c.get_next_sibling()
+            return out
+
+        def drag_index(row):
+            from gi.repository import Gdk
+
+            ctrls = row.observe_controllers()
+            src = next(ctrls.get_item(i) for i in range(ctrls.get_n_items())
+                       if isinstance(ctrls.get_item(i), Gtk.DragSource))
+            seen = []
+            orig = Gdk.ContentProvider.new_for_value
+
+            def capture(v):
+                seen.append(v)
+                return orig(v)
+
+            with mock.patch.object(Gdk.ContentProvider, "new_for_value", side_effect=capture):
+                src.emit("prepare", 0.0, 0.0)
+            return seen[0]
+
+        self.assertIn("Tocar a seguir", tips(rows[1]))
+        self.assertNotIn("Tocar a seguir", tips(rows[0]))
+        # só a faixa atual mudou: reutiliza as linhas e troca só as ações
+        b.index = 2
+        qt.refresh()
+        self.assertEqual(qt._rows, rows)
+        self.assertTrue(rows[2].get_child()._title.has_css_class("playing-title"))
+        self.assertFalse(rows[0].get_child()._title.has_css_class("playing-title"))
+        self.assertIn("Tocar a seguir", tips(rows[0]))
+        self.assertNotIn("Tocar a seguir", tips(rows[2]))
+        # prefixo igual: anexa só o sufixo, com índice de drag correto
+        b.queue = tracks + [Track("v3", "t3")]
+        qt.refresh()
+        self.assertEqual(qt._rows[:3], rows)
+        self.assertEqual(len(qt._rows), 4)
+        self.assertEqual(drag_index(qt._rows[3]), "3")
+        self.assertIn("Descer", tips(rows[2]))
 
 
 class PlayerErrorTest(unittest.TestCase):

@@ -2,7 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
+import types
+import unicodedata
+from collections import OrderedDict
+from functools import lru_cache
 
 from gi.repository import GdkPixbuf, Gtk
 
@@ -160,16 +165,48 @@ def _fmt(seconds: float) -> str:
     return f"{seconds // 60}:{seconds % 60:02d}"
 
 
+@lru_cache(maxsize=8192)
+def _norm(text):
+    """case/accent-insensitive para o filtro em memória."""
+    text = unicodedata.normalize("NFKD", str(text).casefold())
+    return "".join(c for c in text if not unicodedata.combining(c))
+
+
 def _click(widget, cb):
-    """Gtk.ListBoxRow só emite 'activate' em Enter/duplo clique."""
+    """Gtk.ListBoxRow só emite 'activate' em Enter/duplo clique.
+
+    Bound method vai por get_widget(): capturar o método fecharia um ciclo
+    widget->gesto->closure->método que o gc do Python não alcança (vaza a
+    linha quando ela é descartada, mesmo fora da árvore).
+    """
     gesture = Gtk.GestureClick()
     gesture.set_button(1)
-    gesture.connect("released", lambda *_: cb())
+    if isinstance(cb, types.MethodType):
+        name = cb.__func__.__name__
+
+        def released(g, *_):
+            w = g.get_widget()
+            fn = getattr(w, name, None) if w is not None else None
+            if fn is not None:
+                fn()
+    else:
+        def released(*_):
+            cb()
+    gesture.connect("released", released)
     widget.add_controller(gesture)
+
+
+_PIXBUF_CACHE: OrderedDict[tuple[bytes, int], GdkPixbuf.Pixbuf] = OrderedDict()
+_PIXBUF_CACHE_MAX = 512
 
 
 def _square_cover(data: bytes, size: int = 64):
     """Corta no centro e escala para size×size: capa sempre igual no popup."""
+    key = (hashlib.blake2b(data, digest_size=16).digest(), size)
+    hit = _PIXBUF_CACHE.get(key)
+    if hit is not None:
+        _PIXBUF_CACHE.move_to_end(key)
+        return hit
     loader = GdkPixbuf.PixbufLoader()
     loader.write(data)
     loader.close()
@@ -177,5 +214,9 @@ def _square_cover(data: bytes, size: int = 64):
     w, h = src.get_width(), src.get_height()
     side = min(w, h)
     src = src.new_subpixbuf((w - side) // 2, (h - side) // 2, side, side)
-    return src.scale_simple(size, size, GdkPixbuf.InterpType.BILINEAR)
+    out = src.scale_simple(size, size, GdkPixbuf.InterpType.BILINEAR)
+    _PIXBUF_CACHE[key] = out
+    if len(_PIXBUF_CACHE) > _PIXBUF_CACHE_MAX:
+        _PIXBUF_CACHE.popitem(last=False)
+    return out
 

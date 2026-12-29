@@ -74,6 +74,15 @@ class PlaylistSortTest(unittest.TestCase):
         self.sort(self.tracks, "title")
         self.assertEqual(self.tracks[0].title, "Zebra")
 
+    def test_norm_unica_e_cached(self):
+        from ytmtray.ui import playlist_detail, playlists
+        from ytmtray.ui.common import _norm
+
+        self.assertIs(playlists._norm, _norm)
+        self.assertIs(playlist_detail._norm, _norm)
+        self.assertEqual(_norm("Árvore"), "arvore")
+        self.assertIs(_norm("Árvore"), _norm("Árvore"))
+
 
 class PlaylistInfoTest(unittest.TestCase):
     def test_converte_campos_e_maior_capa(self):

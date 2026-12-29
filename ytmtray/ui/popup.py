@@ -61,6 +61,7 @@ class Popup(Gtk.Window):
         self._last_tab = "search"
         self._tabs = {}
         self._restored = False
+        self._auth_checked = False
         self._load_state()
 
         self._setup_layer()
@@ -105,7 +106,32 @@ class Popup(Gtk.Window):
         tabs.append(switcher)
         tabs.append(self.stack)
 
-        self._tabs = {}
+        self.revealer.set_child(tabs)
+        body.append(self.revealer)
+
+        self._load_css()
+        self._apply_blur_shell()
+        self._watch_blur_shell()
+        # o scale factor só é conhecido depois do mapeamento: reaplica para o
+        # raio do blur casar com o card em telas fracionárias
+        self.connect("map", lambda *_: self._apply_blur_shell())
+        self._setup_keys()
+
+        backend.connect(
+            "queue-changed",
+            lambda *_: self.tab("queue").refresh() if self._tabs else None,
+        )
+        backend.connect("error", lambda _b, msg: self.player_bar.show_error(msg))
+
+        # o timer do player segue a visibilidade: parado com o popup fechado
+        self.connect("notify::visible",
+                     lambda *_: self.player_bar.set_ticking(self.get_visible()))
+        self.connect("close-request", self._on_close_request)
+
+    def _ensure_tabs(self):
+        """Constrói as abas só na primeira abertura (startup escondido é leve)."""
+        if self._tabs:
+            return
         for key, title, widget in (
             ("search", "Buscar", SearchTab(
                 self.backend,
@@ -129,30 +155,7 @@ class Popup(Gtk.Window):
             self.stack.add_titled(widget, key, title)
             self._tabs[key] = widget
         self.stack.connect("notify::visible-child", lambda *_: self._on_tab_changed())
-        self.revealer.set_child(tabs)
-        body.append(self.revealer)
-
-        self._load_css()
-        self._apply_blur_shell()
-        self._watch_blur_shell()
-        # o scale factor só é conhecido depois do mapeamento: reaplica para o
-        # raio do blur casar com o card em telas fracionárias
-        self.connect("map", lambda *_: self._apply_blur_shell())
-        self._setup_keys()
-
-        backend.connect("queue-changed", lambda *_: self.tab("queue").refresh())
-        backend.connect("error", lambda _b, msg: self.player_bar.show_error(msg))
-        self.tab("queue").refresh()
-        # valida o login antes de pedir playlists (falha cedo e explica)
-        backend.check_auth(self.tab("library").show_auth)
-        # aplica estado/tamanho final ANTES do primeiro present() para não
-        # redimensionar depois do map (o que fazia o Mutter recentralizar)
-        self._restore_state()
-
-        # o timer do player segue a visibilidade: parado com o popup fechado
-        self.connect("notify::visible",
-                     lambda *_: self.player_bar.set_ticking(self.get_visible()))
-        self.connect("close-request", self._on_close_request)
+        self._tabs["queue"].refresh()
 
     def _on_close_request(self, *_args):
         """X do overview / Quit do dock encerram o app; Esc e toggle só escondem."""
@@ -163,7 +166,8 @@ class Popup(Gtk.Window):
         return False
 
     def tab(self, name):
-        """Devolve a aba (search, queue ou library), já construída no __init__."""
+        """Devolve a aba (search, queue ou library), construindo sob demanda."""
+        self._ensure_tabs()
         return self._tabs[name]
 
     def _play_loaded(self, tracks, shuffle=False):
@@ -263,12 +267,14 @@ class Popup(Gtk.Window):
         self._save_state()
 
     def set_expanded(self, on, tab=None, focus=False, animate=True):
+        if on:
+            self._ensure_tabs()
         if tab in TABS:
             self._last_tab = tab
         self._expanded = bool(on)
         # mini antes de medir: o topo encolhe junto com a expansão
         self.player_bar.set_expanded(on)
-        if self.stack.get_visible_child_name() != self._last_tab:
+        if self._tabs and self.stack.get_visible_child_name() != self._last_tab:
             self.stack.set_visible_child_name(self._last_tab)
         self._style_tabs(self._last_tab)
         if on:
@@ -522,6 +528,13 @@ class Popup(Gtk.Window):
         return False
 
     def show_popup(self):
+        self._ensure_tabs()
+        if not self._auth_checked:
+            self._auth_checked = True
+            # valida o login antes de pedir playlists (falha cedo e explica)
+            self.backend.check_auth(self.tab("library").show_auth)
+        # aplica estado/tamanho final ANTES do primeiro present() para não
+        # redimensionar depois do map (o que fazia o Mutter recentralizar)
         self._restore_state()
         self.present()
         if self._layer:

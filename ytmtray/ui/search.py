@@ -52,7 +52,7 @@ class SearchTab(Gtk.Box):
         self._song_covers = DiskCoverCache(
             os.path.join(GLib.get_user_cache_dir(), "ytmtray", "search-covers"),
             "ss-*.img",
-            128,
+            1024,
         )
         self.search_stack = Gtk.Stack()
         self.search_stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
@@ -230,16 +230,16 @@ class SearchTab(Gtk.Box):
         key = f"sr-{re.sub(r'[^A-Za-z0-9_-]', '_', browse_id)}.img"
         data = self._search_covers.load(key)
         if data:
-            row.cover.set_bytes(data)
+            row.cover.set_bytes(data, keep_raw=False)
             return row
-        self.backend.fetch_bytes(
-            cover_url,
-            lambda data, w=row.cover, k=key: self._search_cover_ready(w, k, data),
-        )
+        def ready(data, k=key, w=row.cover):
+            self._search_cover_ready(w, k, data)
+
+        self.backend.fetch_bytes(cover_url, ready)
         return row
 
     def _search_cover_ready(self, cover, key, data):
-        if data and cover.set_bytes(data):
+        if data and cover.set_bytes(data, keep_raw=False):
             self._search_covers.store(key, data)
 
     def open_detail(self, kind, browse_id, title):
@@ -417,10 +417,10 @@ class SearchTab(Gtk.Box):
             if data:
                 row.set_cover_data(data)
             else:
-                self.backend.fetch_bytes(
-                    track.thumbnail,
-                    lambda data, w=row, k=key: self._song_cover_ready(w, k, data),
-                )
+                def ready(data, k=key, w=row):
+                    self._song_cover_ready(w, k, data)
+
+                self.backend.fetch_bytes(track.thumbnail, ready)
         return row
 
     def _song_cover_ready(self, row, key, data):

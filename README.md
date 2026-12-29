@@ -96,7 +96,10 @@ Chromium, Edge, Vivaldi ou Opera) e rode:
 O script lê os cookies do navegador já logado, monta o
 `~/.config/ytmtray/browser.json` (permissão 600) e valida a sessão. Escolher um
 navegador específico: `--browser brave`; Firefox snap, Brave/Chrome com
-keyring e perfis alternativos são detectados pelo `yt-dlp`.
+keyring e perfis alternativos são detectados pelo `yt-dlp`. Se nenhum navegador
+com sessão ativa for encontrado, o script (e o botão Reautenticar) abre uma
+janela do navegador com perfil próprio em `~/.config/ytmtray/login-profile`
+para você fazer login.
 
 Ainda existe o modo manual, para quando você não quer (ou não pode) ler os
 cookies do navegador:

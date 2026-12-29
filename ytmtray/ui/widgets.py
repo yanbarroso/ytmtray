@@ -103,10 +103,10 @@ class CoverImage(Gtk.Overlay):
         if self._raw_data:
             self._apply_bytes(self._raw_data)
 
-    def set_bytes(self, data: bytes) -> bool:
+    def set_bytes(self, data: bytes, *, keep_raw: bool = True) -> bool:
         if not data:
             return False
-        self._raw_data = data
+        self._raw_data = data if keep_raw else None
         return self._apply_bytes(data)
 
     def _apply_bytes(self, data: bytes) -> bool:
@@ -122,6 +122,15 @@ class CoverImage(Gtk.Overlay):
         self._raw_data = None
         self._pic.set_paintable(None)
         self._icon.set_visible(True)
+
+
+def _menu_show(pop):
+    """Handler do popover sem capturar a linha (o gesto acha a linha pelo pai)."""
+    w = pop.get_parent()
+    while w is not None and not isinstance(w, TrackRow):
+        w = w.get_parent()
+    if w is not None:
+        w._menu_build(pop)
 
 
 class TrackRow(Gtk.Box):
@@ -204,7 +213,7 @@ class TrackRow(Gtk.Box):
             self.append(menu_widget)
         elif menu_builder is not None:
             self._pop = Gtk.Popover()
-            self._pop.connect("show", self._menu_show)
+            self._pop.connect("show", _menu_show)
             btn = Gtk.MenuButton()
             btn.set_icon_name("view-more-symbolic")
             btn.add_css_class("flat")
@@ -219,7 +228,7 @@ class TrackRow(Gtk.Box):
         if self._on_play is not None:
             self._on_play()
 
-    def _menu_show(self, pop):
+    def _menu_build(self, pop):
         """Constrói o corpo do menu no primeiro clique e quando a faixa muda."""
         if self._track is None or self._track is self._menu_track:
             return
@@ -230,18 +239,30 @@ class TrackRow(Gtk.Box):
         """Preenche a capa (só existe se a linha foi criada com cover_size)."""
         if self._cover is None or not data:
             return False
-        return self._cover.set_bytes(data)
+        return self._cover.set_bytes(data, keep_raw=False)
 
-    def set_track(self, track, *, playing: bool = False, on_play=None, actions=None):
-        self._track = track
-        self._on_play = on_play
+    def set_playing(self, playing: bool):
         # com capa, a própria capa marca a faixa atual (sem ícone de eq)
         self._eq.set_visible(bool(playing) and self._cover is None)
         self._title.remove_css_class("song-title")
         self._title.remove_css_class("playing-title")
         self._title.add_css_class("playing-title" if playing else "song-title")
+
+    def set_actions(self, actions):
         while (child := self._actions_box.get_first_child()) is not None:
             self._actions_box.remove(child)
+        for icon, tip, cb in actions or []:
+            btn = Gtk.Button.new_from_icon_name(icon)
+            btn.add_css_class("flat")
+            btn.set_tooltip_text(tip)
+            btn.connect("clicked", lambda *_, fn=cb: fn())
+            self._actions_box.append(btn)
+
+    def set_track(self, track, *, playing: bool = False, on_play=None, actions=None):
+        self._track = track
+        self._on_play = on_play
+        self.set_playing(playing)
+        self.set_actions(actions)
         if track is None:
             self._title.set_text("")
             self._sub.set_visible(False)
@@ -256,12 +277,6 @@ class TrackRow(Gtk.Box):
         self._sub.set_visible(bool(sub_text))
         self._dur.set_text(_fmt(track.duration) if track.duration else "")
         self._dur.set_visible(bool(track.duration))
-        for icon, tip, cb in actions or []:
-            btn = Gtk.Button.new_from_icon_name(icon)
-            btn.add_css_class("flat")
-            btn.set_tooltip_text(tip)
-            btn.connect("clicked", lambda *_, fn=cb: fn())
-            self._actions_box.append(btn)
 
 
 class CollectionRow(Gtk.Box):

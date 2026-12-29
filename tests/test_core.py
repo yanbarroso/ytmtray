@@ -70,6 +70,297 @@ class AuthArgsTest(unittest.TestCase):
         self.assertEqual(query, "x")
         self.assertTrue(hidden)
 
+    def test_auto_mostra_motivo_da_falha_no_stdout(self):
+        from contextlib import redirect_stdout
+
+        from ytmtray import auth
+
+        def fake_publish(_cookie, _filepath, on_fail=None):
+            on_fail("motivo-x")
+            return False
+
+        out = io.StringIO()
+        with mock.patch.object(
+            auth, "_from_browser", return_value=f"{auth.AUTH_COOKIE}=x"
+        ), mock.patch.object(auth, "_publish", side_effect=fake_publish), redirect_stdout(
+            out
+        ):
+            code = auth._auto(["brave"], "/tmp/nao-usado.json")
+        self.assertEqual(code, 2)
+        self.assertIn("motivo-x", out.getvalue())
+
+
+class LoginJanelaTest(unittest.TestCase):
+    """Login híbrido: janela Chromium com perfil próprio, tudo falso."""
+
+    def _proc_falso(self, poll=None):
+        class _Proc:
+            def __init__(self):
+                self.terminated = False
+                self._poll = poll or (lambda: None)
+
+            def poll(self):
+                return self._poll()
+
+            def terminate(self):
+                self.terminated = True
+
+            def wait(self, timeout=None):
+                return 0
+
+            def kill(self):
+                self.killed = True
+
+        return _Proc()
+
+    def test_login_window_sucesso_publica_e_termina(self):
+        from ytmtray import auth
+
+        proc = self._proc_falso()
+        launches = []
+        extracao = []
+        publishes = []
+        header = f"{auth.AUTH_COOKIE}=abc"
+        respostas = [None, None, header]
+
+        def fake_launch(argv):
+            launches.append(argv)
+            return proc
+
+        def fake_extract(name, profile):
+            extracao.append((name, profile))
+            return respostas.pop(0) if respostas else header
+
+        def fake_publish(cookie, filepath):
+            publishes.append((cookie, filepath))
+            return True
+
+        with tempfile.TemporaryDirectory() as d:
+            dest = os.path.join(d, "browser.json")
+            with mock.patch.object(auth, "CONFIG_DIR", d), mock.patch(
+                "ytmtray.auth.shutil.which",
+                side_effect=lambda b: "/usr/bin/google-chrome"
+                if b == "google-chrome"
+                else None,
+            ):
+                code = auth._login_window(
+                    dest,
+                    timeout=1,
+                    interval=0,
+                    launch=fake_launch,
+                    extract=fake_extract,
+                    validate_cookie=fake_publish,
+                )
+                profile_mode = os.stat(
+                    os.path.join(d, "login-profile")
+                ).st_mode & 0o777
+        self.assertEqual(profile_mode, 0o700)
+        self.assertEqual(code, 0)
+        self.assertTrue(proc.terminated)
+        self.assertEqual(publishes, [(header, dest)])
+        self.assertEqual(len(extracao), 3)
+        self.assertEqual(extracao[0][0], "chrome")
+        self.assertTrue(extracao[0][1].endswith("Default"))
+        self.assertEqual(launches[0][0], "/usr/bin/google-chrome")
+        self.assertTrue(
+            any(a.startswith("--user-data-dir=") for a in launches[0])
+        )
+        self.assertNotIn("--headless", launches[0])
+
+    def test_login_window_timeout_termina(self):
+        from ytmtray import auth
+
+        proc = self._proc_falso()
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(
+            auth, "CONFIG_DIR", d
+        ), mock.patch(
+            "ytmtray.auth.shutil.which",
+            side_effect=lambda b: "/usr/bin/brave" if b == "brave-browser" else None,
+        ):
+            code = auth._login_window(
+                os.path.join(d, "browser.json"),
+                timeout=0.05,
+                interval=0,
+                launch=lambda _argv: proc,
+                extract=lambda _name, _profile: None,
+            )
+        self.assertEqual(code, 2)
+        self.assertTrue(proc.terminated)
+
+    def test_login_window_processo_saiu_cedo_tenta_extrair_uma_vez(self):
+        from ytmtray import auth
+
+        proc = self._proc_falso(poll=lambda: 0)
+        extraiu = []
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(
+            auth, "CONFIG_DIR", d
+        ), mock.patch(
+            "ytmtray.auth.shutil.which",
+            side_effect=lambda b: "/usr/bin/google-chrome"
+            if b == "google-chrome"
+            else None,
+        ):
+            code = auth._login_window(
+                os.path.join(d, "browser.json"),
+                timeout=60,
+                interval=0,
+                launch=lambda _argv: proc,
+                extract=lambda name, profile: extraiu.append(name),
+            )
+        self.assertEqual(code, 2)
+        self.assertEqual(len(extraiu), 1)
+
+    def test_login_window_processo_saiu_cedo_publica_cookie_final(self):
+        from ytmtray import auth
+
+        proc = self._proc_falso(poll=lambda: 0)
+        header = f"{auth.AUTH_COOKIE}=abc"
+        publishes = []
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(
+            auth, "CONFIG_DIR", d
+        ), mock.patch(
+            "ytmtray.auth.shutil.which",
+            side_effect=lambda b: "/usr/bin/google-chrome"
+            if b == "google-chrome"
+            else None,
+        ):
+            code = auth._login_window(
+                os.path.join(d, "browser.json"),
+                timeout=60,
+                interval=0,
+                launch=lambda _argv: proc,
+                extract=lambda name, profile: header,
+                validate_cookie=lambda c, _p: publishes.append(c) or True,
+            )
+        self.assertEqual(code, 0)
+        self.assertEqual(publishes, [header])
+
+    def test_login_window_navegador_explicito_sem_mapa_nao_lanca(self):
+        from ytmtray import auth
+
+        self.assertEqual(auth._login_browser_order("firefox"), ())
+        self.assertEqual(auth._login_browser_order("opera"), ())
+        launched = []
+        with mock.patch(
+            "ytmtray.auth.shutil.which", return_value="/usr/bin/brave"
+        ):
+            code = auth._login_window(
+                "/tmp/nao-usado.json",
+                timeout=0.01,
+                interval=0,
+                launch=lambda argv: launched.append(argv),
+                browser="firefox",
+            )
+        self.assertEqual(code, 2)
+        self.assertEqual(launched, [])
+
+    def test_stop_proc_mata_grupo_e_espera_depois_do_kill(self):
+        from ytmtray import auth
+
+        proc = self._proc_falso()
+        proc.pid = 4242
+        waits = [subprocess.TimeoutExpired(["x"], 5), 0]
+
+        def fake_wait(timeout=None):
+            item = waits.pop(0)
+            if isinstance(item, Exception):
+                raise item
+            return item
+
+        proc.wait = fake_wait
+        with mock.patch("ytmtray.auth.os.killpg") as killpg, mock.patch(
+            "ytmtray.auth.os.getpgid", return_value=4242
+        ):
+            auth._stop_proc(proc)
+        self.assertEqual(
+            [call.args for call in killpg.call_args_list],
+            [(4242, auth.signal.SIGTERM), (4242, auth.signal.SIGKILL)],
+        )
+        self.assertFalse(getattr(proc, "killed", False))
+        self.assertEqual(waits, [])
+
+    def test_login_window_nao_revalida_mesmo_header(self):
+        from ytmtray import auth
+
+        proc = self._proc_falso()
+        publishes = []
+        header = f"{auth.AUTH_COOKIE}=ruim"
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(
+            auth, "CONFIG_DIR", d
+        ), mock.patch(
+            "ytmtray.auth.shutil.which",
+            side_effect=lambda b: "/usr/bin/google-chrome"
+            if b == "google-chrome"
+            else None,
+        ):
+            code = auth._login_window(
+                os.path.join(d, "browser.json"),
+                timeout=0.05,
+                interval=0,
+                launch=lambda _argv: proc,
+                extract=lambda _name, _profile: header,
+                validate_cookie=lambda c, _p: publishes.append(c) or False,
+            )
+        self.assertEqual(code, 2)
+        self.assertEqual(publishes, [header])
+
+    def test_login_window_sem_binario_nao_lanca(self):
+        from ytmtray import auth
+
+        launched = []
+        with mock.patch("ytmtray.auth.shutil.which", return_value=None):
+            code = auth._login_window(
+                "/tmp/nao-usado.json",
+                timeout=0.01,
+                interval=0,
+                launch=lambda argv: launched.append(argv),
+            )
+        self.assertEqual(code, 2)
+        self.assertEqual(launched, [])
+
+    def test_busca_binario_respeita_ordem(self):
+        from ytmtray import auth
+
+        with mock.patch(
+            "ytmtray.auth.shutil.which",
+            side_effect=lambda b: f"/usr/bin/{b}"
+            if b in {"chromium", "brave-browser"}
+            else None,
+        ):
+            self.assertEqual(
+                auth._find_login_browser(), ("chromium", "/usr/bin/chromium")
+            )
+        with mock.patch(
+            "ytmtray.auth.shutil.which",
+            side_effect=lambda b: f"/usr/bin/{b}"
+            if b == "google-chrome"
+            else None,
+        ):
+            self.assertEqual(
+                auth._find_login_browser(), ("chrome", "/usr/bin/google-chrome")
+            )
+        with mock.patch(
+            "ytmtray.auth.shutil.which",
+            side_effect=lambda b: f"/usr/bin/{b}"
+            if b in {"brave-browser", "brave"}
+            else None,
+        ):
+            self.assertEqual(
+                auth._find_login_browser(), ("brave", "/usr/bin/brave-browser")
+            )
+        with mock.patch("ytmtray.auth.shutil.which", return_value=None):
+            self.assertIsNone(auth._find_login_browser())
+
+    def test_publish_falha_remove_tmp(self):
+        from ytmtray import auth
+
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(
+            auth, "_write_browser_json"
+        ), mock.patch.object(auth, "_validate", return_value=(False, "x")):
+            dest = os.path.join(d, "browser.json")
+            self.assertFalse(auth._publish("cookie: a", dest))
+            self.assertEqual(os.listdir(d), [])
+
 
 class StreamResolveErrorTest(unittest.TestCase):
     def test_falha_do_ytdlp_nao_vaza_nome_da_excecao(self):
@@ -205,6 +496,28 @@ class StreamPrefetchErrorTest(unittest.TestCase):
 
 class StreamInflightTest(unittest.TestCase):
     """Singleflight: waiter espera o owner e o erro sai uma vez só."""
+
+    def test_enqueue_storm_submet_uma_vez_por_faixa(self):
+        from ytmtray.core.streams import StreamResolver
+        from ytmtray.core.ytm import Track
+
+        class _Pool:
+            def __init__(self):
+                self.tasks = []
+
+            def submit(self, fn, *_a, **_k):
+                self.tasks.append(fn)
+
+        pool = _Pool()
+        resolver = StreamResolver(pool=pool)
+        resolver.resolve_cached = lambda track, notify=True: None
+        tracks = [Track(f"v{i}", f"t{i}") for i in range(5)]
+        for _ in range(4):
+            resolver.prefetch(tracks)
+        self.assertEqual(len(pool.tasks), 5)
+        for task in pool.tasks:
+            task()
+        self.assertEqual(resolver._prefetch_pending, set())
 
     def _track_waiter_entry(self, resolver, track, count, entered):
         import threading

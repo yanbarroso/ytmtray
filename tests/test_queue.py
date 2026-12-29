@@ -249,6 +249,47 @@ class QueueLogicTest(unittest.TestCase):
         # só 1 chamada ao _resolve (reaproveitou o prefetch)
         self.assertEqual(calls, ["v2"])
 
+    def test_play_index_obsoleto_nao_resolve(self):
+        class _Pool:
+            def __init__(self):
+                self.tasks = []
+
+            def submit(self, fn, *_a, **_k):
+                self.tasks.append(fn)
+
+        b = Backend()
+        pool = _Pool()
+        b._play_pool = pool
+        b.queue = [Track("v1", "t1"), Track("v2", "t2")]
+        b.index = 0
+        calls = []
+        b.streams.resolve_cached = lambda track, notify=True: calls.append(track.video_id)
+        b._start_stream = lambda stream, track: None
+        b._play_index(0)
+        self.assertEqual(len(pool.tasks), 1)
+        b._generation += 1  # trocou de faixa antes do work rodar
+        pool.tasks[0]()
+        self.assertEqual(calls, [])
+
+    def test_prefetch_ignora_geracao_obsoleta(self):
+        class _Pool:
+            def __init__(self):
+                self.tasks = []
+
+            def submit(self, fn, *_a, **_k):
+                self.tasks.append(fn)
+
+        b = Backend()
+        b.streams._pool = _Pool()
+        calls = []
+        b.streams.resolve_cached = lambda track, notify=True: calls.append(track.video_id)
+        b.prefetch([Track("v1", "t1")])
+        self.assertEqual(len(b.streams._pool.tasks), 1)
+        b._generation += 1
+        b.streams._pool.tasks[0]()
+        self.assertEqual(calls, [])
+        self.assertEqual(b.streams._prefetch_pending, set())
+
 
 class UnplayableSkipTest(unittest.TestCase):
     def _run_until(self, cond):

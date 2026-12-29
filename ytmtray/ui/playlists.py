@@ -5,11 +5,11 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
-import unicodedata
 
 from gi.repository import Gio, GLib, Gtk
 
 from ..storage import DiskCoverCache
+from .common import _norm
 from .playlist_detail import PlaylistDetail
 from .widgets import (
     CollectionRow,
@@ -20,12 +20,6 @@ from .widgets import (
     show_loading,
     wrap_row,
 )
-
-
-def _norm(text):
-    """case/accent-insensitive para o filtro em memória."""
-    text = unicodedata.normalize("NFKD", str(text).casefold())
-    return "".join(c for c in text if not unicodedata.combining(c))
 
 
 def _pl_order(item):
@@ -77,7 +71,7 @@ class PlaylistsTab(Gtk.Box):
         self.playlist_stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
         self._pl_prefetch_timer = 0
         self._pl_hover_timer = 0
-        self._pl_hidden = False
+        self._pl_hidden = True
 
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.pl_list_filter = Gtk.SearchEntry()
@@ -104,6 +98,12 @@ class PlaylistsTab(Gtk.Box):
 
     def on_shown(self):
         self._pl_hidden = False
+        if self._auth and not self._auth[0]:
+            self._show_auth_empty()
+        elif self._playlist_items and not self._playlist_rows:
+            self._render_playlists()
+        elif self.playlists_loading and not self._playlist_items:
+            show_loading(self.playlist_list)
         # ao entrar na aba: cache na hora + refresh em segundo plano
         if self.backend.auth:
             self.ensure_loaded(force=True)
@@ -144,22 +144,26 @@ class PlaylistsTab(Gtk.Box):
             if hasattr(self, "auth_banner"):
                 self.auth_lbl.set_text(msg or "Sem login no YouTube Music.")
                 self.auth_banner.set_visible(True)
-                clear_listbox(self.playlist_list)
-                show_empty(
-                    self.playlist_list,
-                    "Entre em music.youtube.com no navegador e clique em Reautenticar.",
-                )
+                if not self._pl_hidden:
+                    self._show_auth_empty()
             return
         if hasattr(self, "auth_banner"):
             self.auth_banner.set_visible(False)
         self.ensure_loaded()
+
+    def _show_auth_empty(self):
+        clear_listbox(self.playlist_list)
+        show_empty(
+            self.playlist_list,
+            "Entre em music.youtube.com no navegador e clique em Reautenticar.",
+        )
 
     def _reauth(self):
         """Roda o importador de cookies sem terminal e revalida o login."""
         if self._reauth_proc is not None:
             return
         self.auth_btn.set_sensitive(False)
-        self.auth_btn.set_label("Verificando…")
+        self.auth_btn.set_label("Aguardando login no navegador…")
         self.auth_spinner.set_visible(True)
         self.auth_spinner.start()
         # cwd na raiz do projeto: `python -m ytmtray.auth` acha o pacote
@@ -174,7 +178,7 @@ class PlaylistsTab(Gtk.Box):
             )
         except OSError as exc:
             self._reauth_reset()
-            self.auth_lbl.set_text(f"Falhou ao iniciar: {exc}")
+            self.auth_lbl.set_text(f"Falhou ao iniciar ({type(exc).__name__})")
             return
         self._reauth_proc = proc
         GLib.child_watch_add(proc.pid, self._on_reauth_exit, proc)
@@ -218,7 +222,7 @@ class PlaylistsTab(Gtk.Box):
             cached = self.backend.playlists_cached()
             if cached:
                 self._set_playlists(cached)
-            else:
+            elif not self._pl_hidden:
                 show_loading(self.playlist_list)
         self.playlists_loading = True
         self.backend.refresh_playlists(self._playlists_ready)
@@ -241,7 +245,7 @@ class PlaylistsTab(Gtk.Box):
         self._render_playlists()
 
     def _render_playlists(self):
-        if not hasattr(self, "playlist_list"):
+        if not hasattr(self, "playlist_list") or self._pl_hidden:
             return
         self._pl_render_token += 1
         clear_listbox(self.playlist_list)
@@ -305,13 +309,13 @@ class PlaylistsTab(Gtk.Box):
         # disco antes da rede; só linhas renderizadas baixam capa
         data = self._pl_covers().load(f"pl-{pid}.img")
         if data:
-            card.cover.set_bytes(data)
+            card.cover.set_bytes(data, keep_raw=False)
         elif item.get("cover"):
             token = self._pl_render_token
-            self.backend.fetch_bytes(
-                item["cover"],
-                lambda b, p=pid, w=card.cover, t=token: self._pl_cover_ready(b, p, w, t),
-            )
+            def ready(b, p=pid, t=token, w=card.cover):
+                self._pl_cover_ready(b, p, w, t)
+
+            self.backend.fetch_bytes(item["cover"], ready)
         row = wrap_row(card)
         # hover com debounce: só pré-carrega a playlist em que o mouse parou
         motion = Gtk.EventControllerMotion()
@@ -366,7 +370,7 @@ class PlaylistsTab(Gtk.Box):
         # re-renderizou a lista enquanto baixava: descarta
         if token != self._pl_render_token or not data:
             return
-        if pic.set_bytes(data):
+        if pic.set_bytes(data, keep_raw=False):
             self._pl_covers().store(f"pl-{pid}.img", data)
 
     # ---------- detalhe paginado ----------

@@ -6,10 +6,9 @@ de playlist vindo da Busca. O estado (faixas, filtro, ordem) é por instância.
 
 from __future__ import annotations
 
-import unicodedata
-
 from gi.repository import Gio, GObject, Gtk
 
+from .common import _norm
 from .widgets import DetailHeader, TrackRow, make_scrolled
 
 
@@ -22,12 +21,6 @@ class _PlItem(GObject.Object):
         super().__init__()
         self.track = track
         self.index = index
-
-
-def _norm(text):
-    """case/accent-insensitive para o filtro em memória."""
-    text = unicodedata.normalize("NFKD", str(text).casefold())
-    return "".join(c for c in text if not unicodedata.combining(c))
 
 
 # ordem de exibição das faixas dentro da playlist (valor, rótulo)

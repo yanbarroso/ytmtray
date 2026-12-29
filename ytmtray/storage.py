@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import fnmatch
 import glob
 import json
 import os
@@ -55,6 +56,7 @@ class DiskCoverCache:
         self.folder = folder
         self.pattern = pattern
         self.max_entries = max_entries
+        self._stores = 0
 
     def path_for(self, name: str) -> str:
         if not name or name in (".", "..") or os.path.basename(name) != name:
@@ -95,17 +97,31 @@ class DiskCoverCache:
                 except OSError:
                     pass
             return None
+        self._stores += 1
         if self.max_entries > 0:
-            try:
-                arquivos = sorted(
-                    glob.glob(os.path.join(glob.escape(self.folder), self.pattern)),
-                    key=self._mtime,
-                )
-                for antigo in arquivos[: -self.max_entries]:
-                    try:
-                        os.unlink(antigo)
-                    except OSError:
-                        pass
-            except OSError:
-                pass
+            # shortcut: glob+sort (stat por arquivo) só a cada 32 gravações;
+            # fora disso, só conta entradas para não estourar o teto
+            prune = self._stores % 32 == 0
+            if not prune:
+                try:
+                    with os.scandir(self.folder) as it:
+                        total = sum(
+                            1 for e in it if fnmatch.fnmatchcase(e.name, self.pattern)
+                        )
+                    prune = total > self.max_entries
+                except OSError:
+                    pass
+            if prune:
+                try:
+                    arquivos = sorted(
+                        glob.glob(os.path.join(glob.escape(self.folder), self.pattern)),
+                        key=self._mtime,
+                    )
+                    for antigo in arquivos[: -self.max_entries]:
+                        try:
+                            os.unlink(antigo)
+                        except OSError:
+                            pass
+                except OSError:
+                    pass
         return path

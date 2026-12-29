@@ -297,7 +297,7 @@ class YtmLibrary:
                     return (True, "")
                 return (False, "cookies expirados ou sem sessão (refaça o login)")
             except Exception as exc:
-                return (False, f"{type(exc).__name__}: {exc}"[:140])
+                return (False, f"falha ao validar login ({type(exc).__name__})")
 
         self._run_async(work, done=done)
 
