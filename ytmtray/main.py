@@ -38,9 +38,14 @@ class Application(Adw.Application):
         self._start_hidden = False
         self._shown_at = 0.0
 
+    def do_shutdown(self):
+        if getattr(self, "backend", None) is not None:
+            self.backend.close()
+        super().do_shutdown()
+
     def do_activate(self):
         if self._popup is None:
-            from . import mpris, tray
+            from . import mpris
             from .backend import Backend
             from .ui import Popup
 
@@ -49,7 +54,12 @@ class Application(Adw.Application):
             # com a extensão do painel, o SNI vira redundante: YTMTRAY_NO_TRAY=1
             self._tray = None
             if os.environ.get("YTMTRAY_NO_TRAY") != "1":
-                self._tray = tray.start(self, self._popup, self.backend)
+                from . import tray
+
+                try:
+                    self._tray = tray.start(self, self._popup, self.backend)
+                except Exception as exc:
+                    print(f"ytmtray: tray: {type(exc).__name__}: {exc}", file=sys.stderr)
             mpris.start(self.backend, self)
             self.hold()  # mantém vivo sem janela visível
             self._schedule_snapshot()

@@ -100,17 +100,13 @@ def _track_from_api(item: dict) -> Track:
     album_id = album.get("id", "") if isinstance(album, dict) else ""
     # itens da rádio (get_watch_playlist) usam "thumbnail" (lista ou string)
     thumbs = item.get("thumbnails") or item.get("thumbnail") or []
-    if isinstance(thumbs, str):
-        thumb = thumbs
-    else:
-        thumb = thumbs[-1].get("url", "") if thumbs else ""
     return Track(
-        video_id=item.get("videoId", ""),
-        title=item.get("title", "?"),
+        video_id=item.get("videoId") or "",
+        title=item.get("title") or "?",
         artist=artist,
         album=album_name,
         duration=int(item.get("duration_seconds") or 0),
-        thumbnail=thumb,
+        thumbnail=_largest_thumb(thumbs),
         artist_id=artist_id,
         album_id=album_id,
     )
@@ -288,10 +284,12 @@ class YtmLibrary:
 
         def work():
             if not os.path.exists(self._browser_json):
-                return (False, "sem ~/.config/ytmtray/browser.json")
+                return (False, f"sem {self._browser_json}")
             try:
                 import json
 
+                with self._yt_lock:
+                    self.yt = None  # re-auth: recarrega browser.json
                 yt = self.ensure_yt()
                 # menu de conta cru: vale também para conta sem playlists
                 resp = yt._send_request("account/account_menu", {})
@@ -316,7 +314,7 @@ class YtmLibrary:
         """Busca as playlists da biblioteca, grava o cache e chama done(lista)."""
 
         def work():
-            items = self.ensure_yt().get_library_playlists(limit=50)
+            items = self.ensure_yt().get_library_playlists(limit=None)
             out = [_playlist_info(p) for p in items if p.get("playlistId")]
             try:
                 write_json_atomic(PLAYLISTS_CACHE, out)
@@ -529,6 +527,8 @@ class YtmLibrary:
                     yt = self.ensure_yt()
                 token = st["token"] if st["started"] else None
                 items, next_token, total = self._fetch_playlist_page(yt, pid, token)
+                if next_token == token:
+                    next_token = None  # API repetiu a continuação: quebra o laço
                 st["started"] = True
                 if total:
                     st["total"] = total

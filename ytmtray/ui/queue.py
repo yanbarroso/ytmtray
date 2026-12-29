@@ -25,7 +25,6 @@ class QueueTab(Gtk.Box):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.backend = backend
         self._row_factory = row_factory
-        self._queue_map = {}
 
         top = Gtk.Box(spacing=6)
         info = Gtk.Label(label="Fila vazia")
@@ -68,7 +67,6 @@ class QueueTab(Gtk.Box):
         # a lista é exibida na ordem real da fila: posição == índice
         dst = row.get_index()
         self.backend.move(src, dst)
-        self.refresh()
         return True
     def refresh(self):
         """Re-renderiza a lista na ordem real da fila."""
@@ -86,16 +84,24 @@ class QueueTab(Gtk.Box):
         # Exibe na ordem real da fila (atual só destacada, não fixada no topo):
         # é a ordem que "próxima" e o arrastar seguem.
         for i, track in enumerate(queue):
-            actions = [
-                (
+            actions = []
+            if i != current:
+                actions.append((
                     "media-skip-forward-symbolic",
                     "Tocar a seguir",
                     lambda i=i: self.backend.play_next(i),
-                ),
-                ("go-up-symbolic", "Subir", lambda i=i: self.backend.move(i, i - 1)),
-                ("go-down-symbolic", "Descer", lambda i=i: self.backend.move(i, i + 1)),
-                ("user-trash-symbolic", "Remover", lambda i=i: self.backend.remove(i)),
-            ]
+                ))
+            if i > 0:
+                actions.append((
+                    "go-up-symbolic", "Subir", lambda i=i: self.backend.move(i, i - 1)
+                ))
+            if i < len(queue) - 1:
+                actions.append((
+                    "go-down-symbolic", "Descer", lambda i=i: self.backend.move(i, i + 1)
+                ))
+            actions.append((
+                "user-trash-symbolic", "Remover", lambda i=i: self.backend.remove(i)
+            ))
             widget = self._row_factory(
                 track,
                 playing=(i == current),
@@ -116,4 +122,6 @@ class QueueTab(Gtk.Box):
     def show_loading(self):
         """Spinner enquanto a fila nova chega (tocar algo)."""
         clear_listbox(self.queue_list)
+        if hasattr(self, "queue_footer"):
+            self.queue_footer.set_text("")
         show_loading(self.queue_list)

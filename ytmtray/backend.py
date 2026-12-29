@@ -18,12 +18,7 @@ from gi.repository import GLib, GObject
 from .core.mixer import StreamVolume
 from .core.streams import StreamResolver, _ytdlp_path
 from .core.ytm import Track, YtmLibrary
-from .storage import DiskCoverCache
-
-CONFIG_DIR = os.path.expanduser(
-    os.environ.get("YTMTRAY_CONFIG", "~/.config/ytmtray")
-)
-BROWSER_JSON = os.path.join(CONFIG_DIR, "browser.json")
+from .storage import BROWSER_JSON, CONFIG_DIR as CONFIG_DIR, DiskCoverCache
 
 
 def _log_tech(context: str, exc: Exception):
@@ -42,11 +37,17 @@ class Backend(GObject.Object):
         self.queue: list[Track] = []
         self.index = -1
         self._mpv = None
-        self._lock = threading.Lock()
         # rede leve (capas, listas) x trabalho com ytmusicapi/yt-dlp; evita
         # abrir dezenas de threads por renderização de lista
         self._io_pool = ThreadPoolExecutor(max_workers=6, thread_name_prefix="ytm-io")
         self._work_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="ytm-work")
+        self._stream_pool = ThreadPoolExecutor(
+            max_workers=2, thread_name_prefix="ytm-stream"
+        )
+        # play do usuário não espera prefetch na fila do _stream_pool
+        self._play_pool = ThreadPoolExecutor(
+            max_workers=1, thread_name_prefix="ytm-play"
+        )
         # url -> callbacks esperando o mesmo download em voo
         self._bytes_inflight: dict[str, list] = {}
         self._bytes_lock = threading.Lock()
@@ -64,7 +65,7 @@ class Backend(GObject.Object):
         # delegação para manter a API que a UI e os testes usam
         self.streams = StreamResolver(
             on_error=lambda msg: GLib.idle_add(self.emit, "error", msg),
-            pool=self._io_pool,
+            pool=self._stream_pool,
         )
         self._generation = 0
         self.repeat = "off"
@@ -227,6 +228,8 @@ class Backend(GObject.Object):
             except Exception as exc:  # rede, parse, auth expirada
                 _log_tech("falha em operação assíncrona", exc)
                 GLib.idle_add(self.emit, "error", "Não consegui concluir a ação")
+                if done:
+                    GLib.idle_add(done, None)
                 return
             if done:
                 GLib.idle_add(done, result)
@@ -237,6 +240,7 @@ class Backend(GObject.Object):
     def play_radio(self, track: Track):
         """Toca a faixa e monta a fila com as sugestões do YouTube Music."""
         self._unplayable.clear()
+        self._retried.clear()
         self.queue = [track]
         self.index = 0
         self.emit("queue-changed")
@@ -246,6 +250,8 @@ class Backend(GObject.Object):
             return self.ytm.watch_playlist_tracks(track.video_id)
 
         def apply(tracks):
+            if not tracks:
+                return
             # enquanto a rádio resolvia o usuário pode ter trocado de faixa ou
             # mudado a fila: só anexa as sugestões novas, sem substituir a
             # lista nem mexer no índice
@@ -292,7 +298,6 @@ class Backend(GObject.Object):
                 with self._bytes_lock:
                     self._bytes_inflight.pop(url, None)
                 _log_tech("falha ao carregar imagem", exc)
-                GLib.idle_add(self.emit, "error", "Não consegui carregar a imagem")
                 return
             with self._bytes_lock:
                 callbacks = self._bytes_inflight.pop(url, [])
@@ -318,7 +323,7 @@ class Backend(GObject.Object):
                 demuxer_max_bytes=10_000_000,
                 demuxer_max_back_bytes=3_000_000,
                 demuxer_readahead_secs=5,
-                volume=70 if not self._mixer.ok else 100,
+                volume=100 if self._mixer.ok else self._mixer.value,
                 audio_client_name="ytmtray",
                 # YouTube exige PO token: o yt-dlp do venv tem o plugin
                 # bgutil-ytdlp-pot-provider; o do PATH (apt) não tem.
@@ -365,26 +370,32 @@ class Backend(GObject.Object):
     @volume.setter
     def volume(self, value: int):
         value = max(0, min(100, int(value)))
+        changed = value != self._mixer.value
         self._mixer.value = value
-        # sem Gvc (ou antes do stream existir) o mpv precisa atenuar
-        if self._mpv and (not self._mixer.ok or not self._mixer.has_stream):
+        # sem Gvc o mpv precisa atenuar
+        if self._mpv and not self._mixer.ok:
             self._mpv.volume = value
+        if changed:
+            self._last_volume = value
+            if self.mpris_hook:
+                self.mpris_hook("volume")
 
     # comandos
     def play_now(self, track: Track):
         self._unplayable.clear()
+        self._retried.clear()
         self.queue = [track]
         self.index = 0
         self.emit("queue-changed")
         self._play_index(0)
 
     def set_queue(self, tracks: list[Track], start: int = 0):
+        if not tracks:
+            self.clear_queue()
+            return
         self.queue = list(tracks)
         self._unplayable.clear()
-        if not tracks:
-            self.index = -1
-            self.emit("queue-changed")
-            return
+        self._retried.clear()
         start = max(0, min(start, len(tracks) - 1))
         if self.shuffle and len(tracks) > 1:
             start = self._shuffle_from(start)
@@ -421,13 +432,15 @@ class Backend(GObject.Object):
         if was_current:
             if self.queue:
                 self._play_index(self.index)
-            elif self._mpv:
-                # nada mais na fila: para a faixa removida
-                try:
-                    self._mpv.command("stop")
-                except Exception:
-                    pass
+            else:
+                # nada mais na fila: invalida resolve em voo e para a faixa removida
+                self._generation += 1
                 self.index = -1
+                if self._mpv:
+                    try:
+                        self._mpv.command("stop")
+                    except Exception:
+                        pass
 
     def move(self, src: int, dst: int):
         n = len(self.queue)
@@ -461,21 +474,29 @@ class Backend(GObject.Object):
             try:
                 info = self.ytm.get_song(vid)
                 details = info.get("videoDetails") or {}
-                track.title = details.get("title") or info.get("title") or vid
+                title = details.get("title") or info.get("title") or vid
                 author = details.get("author") or ""
                 thumbs = (details.get("thumbnail") or {}).get("thumbnails") or []
-                if thumbs:
-                    track.thumbnail = thumbs[-1].get("url", "")
+                thumbnail = thumbs[-1].get("url", "") if thumbs else ""
                 names = [a.get("name", "") for a in info.get("artists") or []]
-                track.artist = ", ".join(n for n in names if n) or author
+                artist = ", ".join(n for n in names if n) or author
+            except Exception as exc:
+                _log_tech("falha ao preencher faixa de URI", exc)
+                return
+
+            def apply():
+                track.title = title
+                track.thumbnail = thumbnail
+                track.artist = artist
                 # a faixa nasceu sem thumbnail; com ela, o próximo snapshot
                 # busca a capa (o _cover_vid já foi marcado na troca)
                 current = self.current
                 if track.thumbnail and current is not None and current.video_id == track.video_id:
                     self._cover_vid = ""
-            except Exception:
-                pass
-            GLib.idle_add(self.emit, "queue-changed")
+                self.emit("queue-changed")
+                return False
+
+            GLib.idle_add(apply)
 
         self._work_pool.submit(fill)
 
@@ -530,17 +551,20 @@ class Backend(GObject.Object):
 
     def set_shuffle(self, on: bool):
         on = bool(on)
-        if on and not self.shuffle and len(self.queue) > 1 and self.index >= 0:
+        was_off = not self.shuffle
+        self.shuffle = on
+        if on and was_off and len(self.queue) > 1 and self.index >= 0:
             # vira uma fila nova: a faixa atual toca primeiro, o resto segue
             self.index = self._shuffle_from(self.index)
             self.emit("queue-changed")
             self.prefetch(self.queue[1:3])
-        self.shuffle = on
 
     def clear_queue(self):
+        self._generation += 1
         self.queue = []
         self.index = -1
         self._unplayable.clear()
+        self._retried.clear()
         if self._mpv:
             try:
                 self._mpv.command("stop")
@@ -593,7 +617,8 @@ class Backend(GObject.Object):
                 ok = work()
             except Exception as exc:
                 _log_tech("falha ao curtir", exc)
-                GLib.idle_add(self.emit, "error", "Não consegui curtir (login?)")
+                if done is None:
+                    GLib.idle_add(self.emit, "error", "Não consegui curtir (login?)")
             if done:
                 GLib.idle_add(done, ok)
 
@@ -629,14 +654,17 @@ class Backend(GObject.Object):
 
     def _on_end_file(self, event):
         reason = self._end_file_reason(event)
+        gen = self._generation
         if reason == "error":
             # URL do cache pode ter expirado/403: descarta e resolve de novo
-            GLib.idle_add(self._retry_stream)
+            GLib.idle_add(self._retry_stream, gen)
             return
         if reason != "eof":
             return
 
         def advance():
+            if gen != self._generation:
+                return False
             track = self.current
             if track is None:
                 return False
@@ -653,12 +681,17 @@ class Backend(GObject.Object):
 
         GLib.idle_add(advance)
 
-    def _retry_stream(self):
+    def _retry_stream(self, gen=None):
+        if gen is not None and gen != self._generation:
+            return False
         track = self.current
-        if track is None or track.video_id in self._retried:
+        if track is None:
+            return False
+        if track.video_id in self._retried:
+            self._skip_unplayable(track)
             return False
         self._retried.add(track.video_id)
-        self._streams.pop(track.video_id, None)
+        self.streams.evict(track.video_id)
         self._play_index(self.index)
         return False
 
@@ -678,9 +711,6 @@ class Backend(GObject.Object):
     @property
     def _streams(self):
         return self.streams._streams
-
-    def _resolve(self, track: Track) -> tuple[str, str] | None:
-        return self.streams.resolve(track)
 
     def _store_stream(self, video_id: str, result):
         self.streams.store(video_id, result)
@@ -704,7 +734,6 @@ class Backend(GObject.Object):
 
         cached = self._cached_stream(track.video_id)
         if cached:
-            self._unplayable.clear()
             self._start_stream(cached, track)
             self.prefetch(self.queue[index + 1 : index + 3])
             return
@@ -723,7 +752,6 @@ class Backend(GObject.Object):
             def apply():
                 if generation == self._generation:
                     if result:
-                        self._unplayable.clear()
                         self._start_stream(result, track)
                         self.prefetch(self.queue[self.index + 1 : self.index + 3])
                     else:
@@ -732,7 +760,7 @@ class Backend(GObject.Object):
 
             GLib.idle_add(apply)
 
-        self._io_pool.submit(work)
+        self._play_pool.submit(work)
 
     def _skip_unplayable(self, track: Track):
         """Faixa indisponível não trava a fila: pula para a próxima que toca."""
@@ -757,8 +785,19 @@ class Backend(GObject.Object):
 
     def _start_stream(self, stream, track: Track):
         url, user_agent = stream
-        with self._lock:
-            if user_agent:
-                self.mpv.http_header_fields = f"User-Agent: {user_agent}"
-            self.mpv.loadfile(url, "replace")
-            self.mpv.pause = False
+        self.mpv.http_header_fields = f"User-Agent: {user_agent}" if user_agent else ""
+        self.mpv.loadfile(url, "replace")
+        self.mpv.pause = False
+
+    def close(self):
+        """Encerra mpv e pools sem esperar tarefas em voo."""
+        if self._mpv is not None:
+            try:
+                self._mpv.terminate()
+            except Exception:
+                pass
+        for pool in (self._io_pool, self._work_pool, self._stream_pool, self._play_pool):
+            try:
+                pool.shutdown(wait=False, cancel_futures=True)
+            except Exception:
+                pass

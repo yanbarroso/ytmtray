@@ -45,6 +45,8 @@ class PlayerBar(Gtk.Box):
         self._sync = False
         self._error_msg = ""
         self._error_ts = 0.0
+        self._like_pending = ""
+        self._seek_timer = 0
         self._compact = None
 
         top = Gtk.Box(spacing=8)
@@ -183,7 +185,9 @@ class PlayerBar(Gtk.Box):
         self.append(vol)
 
         self.player_box = self
+        self._sync = True
         self.shuffle_btn.set_active(self.backend.shuffle)
+        self._sync = False
         self._apply_repeat()
     def set_expanded(self, on):
         """Modo expandido: mostra os controles; recolhido: só o mini player."""
@@ -225,13 +229,11 @@ class PlayerBar(Gtk.Box):
     def _tick(self):
         b = self.backend
         track = b.current
+        if self._error_msg and time.monotonic() - self._error_ts >= 5:
+            self._error_msg = ""
         if track:
             self.title_lbl.set_text(track.title)
-            if self._error_msg and time.monotonic() - self._error_ts < 5:
-                sub = self._error_msg
-            else:
-                self._error_msg = ""
-                sub = track.artist or track.album
+            sub = self._error_msg or track.artist or track.album
             self.artist_lbl.set_text(sub)
             self.artist_lbl.set_visible(bool(sub))
             if self._cover_for != track.video_id:
@@ -253,13 +255,27 @@ class PlayerBar(Gtk.Box):
             if track.video_id != self._progress_vid:
                 # trocou de faixa: zera barra e tempos até o mpv informar
                 self._progress_vid = track.video_id
-                self._seeking = False
+                self._cancel_seek()
                 self.progress.set_range(0, 1)
                 self.progress.set_value(0)
                 self.progress.set_sensitive(False)
                 self.time_lbl.set_text("0:00")
                 self.dur_lbl.set_text("0:00")
-        if b.duration > 0 and not self._seeking:
+        else:
+            self.title_lbl.set_text("Nada tocando")
+            sub = self._error_msg or "Busque e toque"
+            self.artist_lbl.set_text(sub)
+            self.artist_lbl.set_visible(True)
+            self._cover_for = None
+            self.cover.clear()
+            self._progress_vid = None
+            self._cancel_seek()
+            self.progress.set_range(0, 1)
+            self.progress.set_value(0)
+            self.progress.set_sensitive(False)
+            self.time_lbl.set_text("0:00")
+            self.dur_lbl.set_text("0:00")
+        if track and b.duration > 0 and not self._seeking:
             pos = min(max(b.time_pos, 0.0), b.duration)
             self.progress.set_sensitive(True)
             self.progress.set_range(0, b.duration)
@@ -271,8 +287,10 @@ class PlayerBar(Gtk.Box):
             self.play_btn.set_icon_name(icon)
             self.compact_play.set_icon_name(icon)
         if self.shuffle_btn.get_active() != b.shuffle:
+            self._sync = True
             self.shuffle_btn.set_active(b.shuffle)
-        if track:
+            self._sync = False
+        if track and track.video_id != self._like_pending:
             liked = b.is_liked(track.video_id)
             if liked != self.like_btn.get_active():
                 self._sync = True
@@ -318,6 +336,8 @@ class PlayerBar(Gtk.Box):
             self.repeat_btn.remove_css_class("accent")
 
     def _on_shuffle(self, button):
+        if getattr(self, "_sync", False):
+            return
         self.backend.set_shuffle(button.get_active())
         self._on_state_changed()
 
@@ -327,11 +347,14 @@ class PlayerBar(Gtk.Box):
         track = self.backend.current
         if not track:
             return
+        self._like_pending = track.video_id
         self.backend.set_like(
             track.video_id, active,
-            done=lambda ok: self._like_result(ok, active))
+            done=lambda ok, vid=track.video_id: self._like_result(ok, active, vid))
 
-    def _like_result(self, ok, wanted):
+    def _like_result(self, ok, wanted, vid=None):
+        if self._like_pending == vid:
+            self._like_pending = ""
         if ok:
             return
         self.show_error("Não consegui curtir (login?)")
@@ -356,15 +379,24 @@ class PlayerBar(Gtk.Box):
         self.cover.set_bytes(data)
         self.backend._set_cover_data(video_id, data)
 
+    def _cancel_seek(self):
+        if self._seek_timer:
+            GLib.source_remove(self._seek_timer)
+            self._seek_timer = 0
+        self._seeking = False
+
     def _on_seek(self, scale, scroll, value):
         if self.backend.duration > 0:
             self._seeking = True
             self.backend.seek(value)
             self.time_lbl.set_text(_fmt(value))
-            GLib.timeout_add(500, self._clear_seeking)
+            if self._seek_timer:
+                GLib.source_remove(self._seek_timer)
+            self._seek_timer = GLib.timeout_add(500, self._clear_seeking)
         return False
 
     def _clear_seeking(self):
+        self._seek_timer = 0
         self._seeking = False
         return False
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import sys
 import threading
 
 from gi.repository import GLib
@@ -21,13 +22,9 @@ def start(backend: Backend, app=None) -> threading.Thread:
     return thread
 
 
-def _run(backend: Backend, app=None):
-    try:
-        import mpris_server  # noqa: F401
-    except Exception:
-        return
-
-    from mpris_server import EventAdapter, PlayerAdapter, PlayState, Server
+def build_adapter(backend: Backend, app=None):
+    """Adapter MPRIS sobre o cache do backend (instanciável nos testes)."""
+    from mpris_server import PlayerAdapter, PlayState
     from mpris_server.mpris.metadata import MetadataEntries
 
     class Adapter(PlayerAdapter):
@@ -103,9 +100,7 @@ def _run(backend: Backend, app=None):
         def can_go_next(self):
             q = backend.queue
             i = backend.current_index
-            return len(q) > 1 and (
-                backend.shuffle or backend.repeat != "off" or i < len(q) - 1
-            )
+            return len(q) > 1 and (backend.shuffle or i < len(q) - 1)
 
         def can_go_previous(self):
             return backend.current_index > 0
@@ -153,15 +148,12 @@ def _run(backend: Backend, app=None):
         def previous(self):
             _pub(backend.previous)
 
-        def seek(self, offset):
-            # offset em microssegundos
-            _pub(lambda: backend.seek(backend.time_pos + offset / 1_000_000))
+        def seek(self, time, track_id=None):
+            # posição absoluta em microssegundos (usado por Seek e SetPosition)
+            _pub(lambda: backend.seek(max(0, time / 1_000_000)))
 
         def set_volume(self, volume):
-            _pub(lambda: setattr(backend, "volume", int(volume * 100)))
-
-        def set_position(self, position):
-            _pub(lambda: backend.seek(position / 1_000_000))
+            _pub(lambda: setattr(backend, "volume", round(volume * 100)))
 
         @staticmethod
         def _pause():
@@ -182,8 +174,20 @@ def _run(backend: Backend, app=None):
         def _stop():
             backend.stop()
 
+    return Adapter()
+
+
+def _run(backend: Backend, app=None):
     try:
-        server = Server("ytmtray", adapter=Adapter())
+        import mpris_server  # noqa: F401
+    except Exception as exc:
+        print(f"ytmtray: mpris: {type(exc).__name__}: {exc}", file=sys.stderr)
+        return
+
+    from mpris_server import EventAdapter, Server
+
+    try:
+        server = Server("ytmtray", adapter=build_adapter(backend, app))
         events = EventAdapter(root=server.root, player=server.player)
         server.set_event_adapter(events)
         loop = asyncio.new_event_loop()
@@ -209,5 +213,5 @@ def _run(backend: Backend, app=None):
 
         backend.mpris_hook = hook
         loop.run_forever()
-    except Exception:
-        return
+    except Exception as exc:
+        print(f"ytmtray: mpris: {type(exc).__name__}: {exc}", file=sys.stderr)

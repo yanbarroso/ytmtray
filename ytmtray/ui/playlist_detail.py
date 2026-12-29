@@ -10,7 +10,7 @@ import unicodedata
 
 from gi.repository import Gio, GObject, Gtk
 
-from .widgets import DetailHeader, TrackRow
+from .widgets import DetailHeader, TrackRow, make_scrolled
 
 
 class _PlItem(GObject.Object):
@@ -129,10 +129,7 @@ class PlaylistDetail(Gtk.Box):
         factory.connect("setup", self._setup)
         factory.connect("bind", self._bind)
         detail_list.set_factory(factory)
-        scroll = Gtk.ScrolledWindow()
-        scroll.set_policy(Gtk.PolicyType.NEVER, Gtk.PolicyType.AUTOMATIC)
-        scroll.set_vexpand(True)
-        scroll.set_child(detail_list)
+        scroll = make_scrolled(detail_list)
         scroll.get_vadjustment().connect("value-changed", self._on_scroll)
         self.scroll = scroll
         self.append(scroll)
@@ -284,12 +281,16 @@ class PlaylistDetail(Gtk.Box):
             if req != self._req or not self._detail or self._detail.get("id") != pid:
                 return
             self._page_loading = False
+            result = result or {}
             tracks = result.get("tracks") or []
             self._total = int(result.get("total") or 0)
             self._has_more = bool(result.get("has_more"))
             if not self._tracks:
                 self.store.remove_all()
                 if not tracks:
+                    self._has_more = False
+                    self.filter_spin.set_visible(False)
+                    self.filter_spin.stop()
                     self.header.set_subtitle("Nada encontrado")
                     return
             before = len(self._tracks)

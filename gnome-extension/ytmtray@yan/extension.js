@@ -29,13 +29,17 @@ class YtmIndicator extends PanelMenu.Button {
     _init() {
         super._init(0.0, 'ytmtray', false);
 
+        this._destroyed = false;
         this._polling = false;
-        this._present = false;
         this._artUrl = null;
         this._hasArt = false;
         this._watcherId = 0;
         this._propsSubId = 0;
         this._props = {};
+        this._pendingVolume = null;
+        this._pendingDelta = 0;
+        this._volumeGetInFlight = false;
+        this._winHandlers = [];
         this._winCreatedId = 0;
         this._mapId = 0;
         this._placeTimer = 0;
@@ -71,23 +75,32 @@ class YtmIndicator extends PanelMenu.Button {
             Gio.BusType.SESSION,
             PLAYER,
             Gio.BusNameWatcherFlags.NONE,
-            () => this._update(),
-            () => this._update());
+            () => { if (!this._destroyed) this._update(); },
+            () => { if (!this._destroyed) this._update(); });
 
         // janela nova (app abrindo): esconde, posiciona após o 1º frame e mostra
         this._winCreatedId = global.display.connect('window-created', (_d, win) => {
+            if (this._destroyed)
+                return;
             if (this._isOurs(win)) {
                 this._prepareAndPlace(win);
                 return;
             }
             // no Wayland o app_id pode chegar logo depois do window-created
             let wmId = 0, appId = 0, unmapId = 0;
+            const par = [win, () => [wmId, appId, unmapId]];
+            this._winHandlers.push(par);
             const cleanup = () => {
                 if (wmId) { win.disconnect(wmId); wmId = 0; }
                 if (appId) { win.disconnect(appId); appId = 0; }
                 if (unmapId) { win.disconnect(unmapId); unmapId = 0; }
+                const i = this._winHandlers.indexOf(par);
+                if (i >= 0)
+                    this._winHandlers.splice(i, 1);
             };
             const check = () => {
+                if (this._destroyed)
+                    return;
                 if (this._isOurs(win)) {
                     cleanup();
                     this._prepareAndPlace(win);
@@ -100,6 +113,8 @@ class YtmIndicator extends PanelMenu.Button {
 
         // remapeamentos (fechar com Esc e abrir de novo) passam por aqui
         this._mapId = global.window_manager.connect('map', (_wm, actor) => {
+            if (this._destroyed)
+                return;
             if (!this._isOurs(actor.meta_window))
                 return;
             this._prepareAndPlace(actor.meta_window);
@@ -114,8 +129,15 @@ class YtmIndicator extends PanelMenu.Button {
             PLAYER_IFACE,
             Gio.DBusSignalFlags.NONE,
             (_conn, _sender, _path, _iface, _signal, params) => {
+                if (this._destroyed)
+                    return;
                 const [, changed] = params.recursiveUnpack();
                 Object.assign(this._props, changed);
+                if ('Volume' in changed && this._pendingVolume !== null
+                    && Math.abs(changed.Volume - this._pendingVolume) < 1e-9) {
+                    this._pendingVolume = null;
+                    this._pendingDelta = 0;
+                }
                 // ainda sem o GetAll inicial: poll traz o resto
                 if (!('PlaybackStatus' in this._props)) {
                     this._poll();
@@ -197,7 +219,7 @@ class YtmIndicator extends PanelMenu.Button {
     // ---------- MPRIS ----------
 
     _poll() {
-        if (this._polling)
+        if (this._destroyed || this._polling)
             return;
         this._polling = true;
         Gio.DBus.session.call(
@@ -206,12 +228,18 @@ class YtmIndicator extends PanelMenu.Button {
             Gio.DBusCallFlags.NONE, -1, null,
             (_src, res) => {
                 this._polling = false;
-                this._present = true;
+                if (this._destroyed)
+                    return;
                 try {
                     this._props = Gio.DBus.session.call_finish(res).recursiveUnpack()[0];
+                    if (typeof this._props.Volume === 'number' && this._pendingVolume !== null
+                        && Math.abs(this._props.Volume - this._pendingVolume) < 1e-9) {
+                        this._pendingVolume = null;
+                        this._pendingDelta = 0;
+                    }
                     this._render(this._props);
                 } catch (e) {
-                    this._present = false;
+                    console.error(`[ytmtray-ext] GetAll falhou: ${e.message}`);
                     this._props = {};
                     this._render({});
                 }
@@ -219,10 +247,14 @@ class YtmIndicator extends PanelMenu.Button {
     }
 
     _call(method) {
+        if (this._destroyed)
+            return;
         Gio.DBus.session.call(
             PLAYER, PLAYER_PATH, PLAYER_IFACE, method, null, null,
             Gio.DBusCallFlags.NONE, -1, null,
             (_src, res) => {
+                if (this._destroyed)
+                    return;
                 try {
                     Gio.DBus.session.call_finish(res);
                 } catch (e) {
@@ -233,34 +265,66 @@ class YtmIndicator extends PanelMenu.Button {
     }
 
     _nudgeVolume(delta) {
-        Gio.DBus.session.call(
-            PLAYER, PLAYER_PATH, 'org.freedesktop.DBus.Properties', 'Get',
-            new GLib.Variant('(ss)', [PLAYER_IFACE, 'Volume']), null,
-            Gio.DBusCallFlags.NONE, -1, null,
-            (_src, res) => {
-                let current = 0.7;
-                try {
-                    const [variant] = Gio.DBus.session.call_finish(res).recursiveUnpack();
-                    current = typeof variant === 'number' ? variant : 0.7;
-                } catch (e) {
-                    console.error(`[ytmtray-ext] volume get falhou: ${e.message}`);
-                }
-                const value = Math.min(1, Math.max(0, current + delta / 100));
+        if (this._destroyed)
+            return;
+        // scrolls rápidos acumulam no volume local até o MPRIS confirmar
+        if (this._pendingVolume === null) {
+            if (typeof this._props.Volume === 'number') {
+                this._pendingVolume = this._props.Volume;
+            } else {
+                // sem base em cache: acumula o delta e busca a base uma vez
+                this._pendingDelta += delta;
+                if (this._volumeGetInFlight)
+                    return;
+                this._volumeGetInFlight = true;
                 Gio.DBus.session.call(
-                    PLAYER, PLAYER_PATH, 'org.freedesktop.DBus.Properties', 'Set',
-                    new GLib.Variant('(ssv)', [
-                        PLAYER_IFACE, 'Volume', new GLib.Variant('d', value),
-                    ]),
-                    null, Gio.DBusCallFlags.NONE, -1, null,
-                    (_s2, res2) => {
+                    PLAYER, PLAYER_PATH, 'org.freedesktop.DBus.Properties', 'Get',
+                    new GLib.Variant('(ss)', [PLAYER_IFACE, 'Volume']), null,
+                    Gio.DBusCallFlags.NONE, -1, null,
+                    (_src, res) => {
+                        this._volumeGetInFlight = false;
+                        if (this._destroyed)
+                            return;
+                        let current = typeof this._props.Volume === 'number'
+                            ? this._props.Volume : 0.7;
                         try {
-                            Gio.DBus.session.call_finish(res2);
+                            const [variant] = Gio.DBus.session.call_finish(res).recursiveUnpack();
+                            if (typeof variant === 'number')
+                                current = variant;
                         } catch (e) {
-                            console.error(`[ytmtray-ext] volume set falhou: ${e.message}`);
+                            console.error(`[ytmtray-ext] volume get falhou: ${e.message}`);
                         }
-                        this._showOsd(value);
-                        this._update();
+                        const acumulados = this._pendingDelta;
+                        this._pendingDelta = 0;
+                        this._pendingVolume = Math.min(1, Math.max(0, current + acumulados / 100));
+                        this._applyVolume(this._pendingVolume);
                     });
+                return;
+            }
+        }
+        this._pendingVolume = Math.min(1, Math.max(0, this._pendingVolume + delta / 100));
+        this._applyVolume(this._pendingVolume);
+    }
+
+    _applyVolume(value) {
+        if (this._destroyed)
+            return;
+        Gio.DBus.session.call(
+            PLAYER, PLAYER_PATH, 'org.freedesktop.DBus.Properties', 'Set',
+            new GLib.Variant('(ssv)', [
+                PLAYER_IFACE, 'Volume', new GLib.Variant('d', value),
+            ]),
+            null, Gio.DBusCallFlags.NONE, -1, null,
+            (_s2, res2) => {
+                if (this._destroyed)
+                    return;
+                try {
+                    Gio.DBus.session.call_finish(res2);
+                } catch (e) {
+                    console.error(`[ytmtray-ext] volume set falhou: ${e.message}`);
+                }
+                this._showOsd(value);
+                this._update();
             });
     }
 
@@ -278,11 +342,15 @@ class YtmIndicator extends PanelMenu.Button {
     }
 
     _activateApp() {
+        if (this._destroyed)
+            return;
         Gio.DBus.session.call(
             APP, APP_PATH, 'org.freedesktop.Application', 'Activate',
             new GLib.Variant('(a{sv})', [{}]), null, Gio.DBusCallFlags.NONE, -1,
             null,
             (_conn, res) => {
+                if (this._destroyed)
+                    return;
                 try {
                     Gio.DBus.session.call_finish(res);
                 } catch (e) {
@@ -411,9 +479,20 @@ class YtmIndicator extends PanelMenu.Button {
     }
 
     _quitApp() {
+        if (this._destroyed)
+            return;
         Gio.DBus.session.call(
             PLAYER, PLAYER_PATH, 'org.mpris.MediaPlayer2', 'Quit', null,
-            null, Gio.DBusCallFlags.NONE, -1, null, null);
+            null, Gio.DBusCallFlags.NONE, -1, null,
+            (_src, res) => {
+                if (this._destroyed)
+                    return;
+                try {
+                    Gio.DBus.session.call_finish(res);
+                } catch (e) {
+                    console.error(`[ytmtray-ext] Quit falhou: ${e.message}`);
+                }
+            });
     }
 
     // ---------- render ----------
@@ -467,6 +546,14 @@ class YtmIndicator extends PanelMenu.Button {
     }
 
     destroy() {
+        this._destroyed = true;
+        for (const [win, ids] of this._winHandlers) {
+            for (const id of ids()) {
+                if (id)
+                    win.disconnect(id);
+            }
+        }
+        this._winHandlers = [];
         if (this._propsSubId) {
             Gio.DBus.session.signal_unsubscribe(this._propsSubId);
             this._propsSubId = 0;

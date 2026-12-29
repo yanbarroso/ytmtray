@@ -71,8 +71,8 @@ cd ~/bgutil-ytdlp-pot-provider/server && npm ci && npx tsc
 ```
 
 O plugin Python (`bgutil-ytdlp-pot-provider`) já vem no `requirements.txt`.
-O `backend.py` aponta o mpv para `.venv/bin/yt-dlp` e o plugin funciona no modo
-script (usa `node` do PATH).
+O `ytmtray/core/streams.py` aponta o mpv para `.venv/bin/yt-dlp` e o plugin
+funciona no modo script (usa `node` do PATH).
 
 Atualizar depois: `.venv/bin/pip install -U yt-dlp`.
 
@@ -202,21 +202,27 @@ use um: `gnome-extensions disable medialine@funinkina.co.in`.
 .venv/bin/python -m unittest discover -s tests
 ```
 
-Cobrem fila (`move`, `remove`, `play_next`, `_next_index`, repeat), cache de
-stream (validade e limite), retry de stream com erro, eventos de snapshot do
-MPRIS, `_from_curl` e `_split_args`.
+Cobrem lógica da fila e do backend, resolução de streams, mixer, parse de
+faixas, autenticação, armazenamento, MPRIS e widgets GTK (quando há display).
 
 ## Estrutura
 
 ```
 ytmtray/
-  backend.py   ytmusicapi (busca/playlists/fila) + mpv
+  backend.py   fila + mpv (fachada para os colaboradores)
+  core/        ytmusicapi, resolução de streams e mixer do PipeWire
+    ytm.py       busca, playlists, paginação e cache de sessão
+    streams.py   yt-dlp em subprocesso, cache TTL e singleflight
+    mixer.py     volume do stream no PipeWire (Gvc)
+  storage.py   escrita atômica, cache de capas e caminhos de configuração
   ui/          popup GTK4/libadwaita
     popup.py     janela, CSS, Revealer, atalhos, state.json
     player.py    capa, progresso, controles, volume
     search.py    busca, chips, detalhe, menu ⋯
     queue.py     fila, hover, drag and drop
     playlists.py login e lista da biblioteca
+    playlist_detail.py detalhe paginado com filtro e ordenação
+    widgets.py   componentes compartilhados (TrackRow, CollectionRow, ...)
     common.py    constantes, CSS e utilidades
   tray.py      ícone StatusNotifierItem (trayer)
   mpris.py     MPRIS (teclas de mídia, widget do GNOME)
@@ -234,7 +240,5 @@ run.sh         launcher (venv)
 - **Sem MPRIS**: `busctl --user get-property org.mpris.MediaPlayer2.ytmtray ...`.
 - **Popup não abre com o atalho**: rode `./run.sh` no terminal e veja o log.
 
-## Fase 2 (opcional)
-
-Extensão GNOME Shell que ancora o popup no ícone do painel e conversa com o
-backend por D-Bus (o app já roda como serviço de sessão via instância única).
+A extensão GNOME Shell que ancora o popup no painel já existe em
+`gnome-extension/ytmtray@yan/` (instalação na seção 7).

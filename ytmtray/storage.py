@@ -5,6 +5,12 @@ from __future__ import annotations
 import glob
 import json
 import os
+import tempfile
+
+CONFIG_DIR = os.path.expanduser(
+    os.environ.get("YTMTRAY_CONFIG", "~/.config/ytmtray")
+)
+BROWSER_JSON = os.path.join(CONFIG_DIR, "browser.json")
 
 
 def write_json_atomic(path: str, data, mode: int | None = None) -> None:
@@ -16,14 +22,25 @@ def write_json_atomic(path: str, data, mode: int | None = None) -> None:
     pasta = os.path.dirname(path)
     if pasta:
         os.makedirs(pasta, exist_ok=True)
-    tmp = f"{path}.tmp"
-    with open(tmp, "w", encoding="utf-8") as fh:
-        json.dump(data, fh, ensure_ascii=False)
-        fh.flush()
-        os.fsync(fh.fileno())
-    if mode is not None:
-        os.chmod(tmp, mode)
-    os.replace(tmp, path)
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            "w", encoding="utf-8", dir=pasta or ".", delete=False, suffix=".tmp"
+        ) as fh:
+            tmp = fh.name
+            json.dump(data, fh, ensure_ascii=False)
+            fh.flush()
+            os.fsync(fh.fileno())
+        if mode is not None:
+            os.chmod(tmp, mode)
+        os.replace(tmp, path)
+    except Exception:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+        raise
 
 
 class DiskCoverCache:
@@ -40,31 +57,55 @@ class DiskCoverCache:
         self.max_entries = max_entries
 
     def path_for(self, name: str) -> str:
+        if not name or name in (".", "..") or os.path.basename(name) != name:
+            raise ValueError(f"nome inválido: {name!r}")
         return os.path.join(self.folder, name)
 
     def load(self, name: str) -> bytes | None:
         try:
             with open(self.path_for(name), "rb") as fh:
                 return fh.read()
-        except OSError:
+        except (OSError, ValueError):
             return None
+
+    @staticmethod
+    def _mtime(path: str) -> float:
+        try:
+            return os.path.getmtime(path)
+        except OSError:
+            return 0.0
 
     def store(self, name: str, data: bytes) -> str | None:
         """Grava e poda as mais antigas; devolve o caminho ou `None`."""
+        tmp = None
         try:
             os.makedirs(self.folder, exist_ok=True)
             path = self.path_for(name)
-            with open(path, "wb") as fh:
+            with tempfile.NamedTemporaryFile(
+                "wb", dir=self.folder, delete=False
+            ) as fh:
+                tmp = fh.name
                 fh.write(data)
-            arquivos = sorted(
-                glob.glob(os.path.join(self.folder, self.pattern)),
-                key=os.path.getmtime,
-            )
-            for antigo in arquivos[: -self.max_entries]:
+            os.replace(tmp, path)
+            tmp = None
+        except (OSError, ValueError):
+            if tmp is not None:
                 try:
-                    os.unlink(antigo)
+                    os.unlink(tmp)
                 except OSError:
                     pass
-            return path
-        except OSError:
             return None
+        if self.max_entries > 0:
+            try:
+                arquivos = sorted(
+                    glob.glob(os.path.join(glob.escape(self.folder), self.pattern)),
+                    key=self._mtime,
+                )
+                for antigo in arquivos[: -self.max_entries]:
+                    try:
+                        os.unlink(antigo)
+                    except OSError:
+                        pass
+            except OSError:
+                pass
+        return path

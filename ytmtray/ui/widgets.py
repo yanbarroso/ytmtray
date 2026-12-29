@@ -234,17 +234,19 @@ class TrackRow(Gtk.Box):
 
     def set_track(self, track, *, playing: bool = False, on_play=None, actions=None):
         self._track = track
-        if on_play is not None:
-            self._on_play = on_play
+        self._on_play = on_play
         # com capa, a própria capa marca a faixa atual (sem ícone de eq)
         self._eq.set_visible(bool(playing) and self._cover is None)
         self._title.remove_css_class("song-title")
         self._title.remove_css_class("playing-title")
         self._title.add_css_class("playing-title" if playing else "song-title")
+        while (child := self._actions_box.get_first_child()) is not None:
+            self._actions_box.remove(child)
         if track is None:
             self._title.set_text("")
             self._sub.set_visible(False)
             self._dur.set_visible(False)
+            self._menu_track = None
             if self._cover is not None:
                 self._cover.clear()
             return
@@ -254,11 +256,7 @@ class TrackRow(Gtk.Box):
         self._sub.set_visible(bool(sub_text))
         self._dur.set_text(_fmt(track.duration) if track.duration else "")
         self._dur.set_visible(bool(track.duration))
-        if actions is None:
-            return
-        while (child := self._actions_box.get_first_child()) is not None:
-            self._actions_box.remove(child)
-        for icon, tip, cb in actions:
+        for icon, tip, cb in actions or []:
             btn = Gtk.Button.new_from_icon_name(icon)
             btn.add_css_class("flat")
             btn.set_tooltip_text(tip)

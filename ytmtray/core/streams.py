@@ -40,6 +40,8 @@ class StreamResolver:
         # video_id -> {"event": Event, "notify": bool, "result": resultado}
         self._inflight: dict[str, dict] = {}
         self._inflight_lock = threading.Lock()
+        # ordem de locks: _inflight_lock -> _cache_lock (nunca o contrário)
+        self._cache_lock = threading.Lock()
         # um yt-dlp por vez: chamadas concorrentes caem no desafio anti-bot
         self._run_lock = threading.Lock()
         self._on_error = on_error
@@ -77,20 +79,26 @@ class StreamResolver:
             return None
 
     def store(self, video_id: str, result):
-        self._streams[video_id] = (result[0], result[1], time.time())
-        if len(self._streams) > self._STREAM_MAX:
-            oldest = sorted(self._streams, key=lambda k: self._streams[k][2])
-            for key in oldest[: len(self._streams) - self._STREAM_MAX]:
-                self._streams.pop(key, None)
+        with self._cache_lock:
+            self._streams[video_id] = (result[0], result[1], time.time())
+            if len(self._streams) > self._STREAM_MAX:
+                oldest = sorted(self._streams, key=lambda k: self._streams[k][2])
+                for key in oldest[: len(self._streams) - self._STREAM_MAX]:
+                    self._streams.pop(key, None)
 
     def cached(self, video_id: str):
-        item = self._streams.get(video_id)
-        if not item:
-            return None
-        if time.time() - item[2] > self._STREAM_TTL:
+        with self._cache_lock:
+            item = self._streams.get(video_id)
+            if not item:
+                return None
+            if time.time() - item[2] > self._STREAM_TTL:
+                self._streams.pop(video_id, None)
+                return None
+            return item[0], item[1]
+
+    def evict(self, video_id: str):
+        with self._cache_lock:
             self._streams.pop(video_id, None)
-            return None
-        return item[0], item[1]
 
     def resolve_cached(self, track, *, notify: bool = True) -> tuple[str, str] | None:
         """Resolve com deduplicação: se já houver prefetch em curso, aguarda."""

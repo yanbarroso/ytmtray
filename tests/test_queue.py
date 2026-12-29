@@ -107,6 +107,59 @@ class QueueLogicTest(unittest.TestCase):
         self.b._retry_stream()
         self.assertEqual(calls, [0])
 
+    def test_retry_stream_segunda_falha_pula_faixa(self):
+        b = Backend()
+        b.queue = [Track("v1", "t1")]
+        b.index = 0
+        erros = []
+        b.connect("error", lambda _b, msg: erros.append(msg))
+        b._store_stream("v1", ("url", "ua"))
+        calls = []
+        b._play_index = lambda i: calls.append(i)
+        b._retry_stream()
+        self.assertNotIn("v1", b._streams)
+        self.assertEqual(calls, [0])
+        b._retry_stream()
+        self.assertEqual(calls, [0])
+        self.assertEqual(erros, ["Não consegui tocar esta faixa"])
+
+    def test_clear_queue_e_remove_ultima_bumpam_geracao(self):
+        gen = self.b._generation
+        self.b.clear_queue()
+        self.assertGreater(self.b._generation, gen)
+        gen = self.b._generation
+        self.b.queue = [Track("x", "x")]
+        self.b.index = 0
+        self.b.remove(0)
+        self.assertGreater(self.b._generation, gen)
+
+    def test_set_queue_vazio_para_mpv_e_bumpa_geracao(self):
+        self.b._mpv = mock.Mock()
+        gen = self.b._generation
+        self.b.set_queue([])
+        self.assertGreater(self.b._generation, gen)
+        self.b._mpv.command.assert_called_once_with("stop")
+
+    def test_set_shuffle_handler_ve_shuffle_true(self):
+        vistos = []
+        self.b.connect("queue-changed", lambda *_: vistos.append(self.b.shuffle))
+        self.b.set_shuffle(True)
+        self.assertEqual(vistos, [True])
+
+    def test_end_file_antigo_nao_avanca_nem_retry_depois_de_clear_queue(self):
+        b = Backend()
+        b.queue = [Track("a", "a"), Track("b", "b")]
+        b.index = 0
+        played = []
+        b._play_index = lambda i: played.append(i)
+        loop = GLib.MainLoop()
+        b._on_end_file({"reason": 0})
+        b._on_end_file({"reason": 4})
+        b.clear_queue()
+        GLib.timeout_add(20, loop.quit)
+        loop.run()
+        self.assertEqual(played, [])
+
     def test_like_falha_chama_done_false(self):
         def boom():
             raise RuntimeError("sem login")

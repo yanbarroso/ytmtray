@@ -439,19 +439,38 @@ class ThreadPoolTest(unittest.TestCase):
         self.assertEqual(sorted(out), [("a", b"img"), ("b", b"img")])
 
 
+class StreamVolumeTest(unittest.TestCase):
+    def test_valor_limitado_e_apply_sem_max_norm(self):
+        from ytmtray.core.mixer import StreamVolume
+
+        v = StreamVolume(150)
+        self.assertEqual(v.value, 100)
+        v.value = -5
+        self.assertEqual(v.value, 0)
+        v.value = 42
+        self.assertEqual(v.value, 42)
+        v._mc = mock.Mock()
+        v._mc.get_vol_max_norm.return_value = 0
+        v._stream = mock.Mock()
+        self.assertFalse(v._apply())
+        v._stream.set_volume.assert_not_called()
+        v._mc.get_vol_max_norm.return_value = 65536
+        self.assertFalse(v._apply())
+        v._stream.set_volume.assert_called_once_with(int(65536 * 42 / 100))
+        v._stream.push_volume.assert_called_once_with()
+
+
 class DiskCoverCacheTest(unittest.TestCase):
     def test_grava_le_e_poda_as_mais_antigas(self):
-        import time
-
         from ytmtray.storage import DiskCoverCache
 
         with tempfile.TemporaryDirectory() as d:
             cache = DiskCoverCache(d, "cover-*.img", 2)
             self.assertIsNone(cache.load("cover-a.img"))
             self.assertEqual(cache.store("cover-a.img", b"a"), os.path.join(d, "cover-a.img"))
-            time.sleep(0.02)
+            os.utime(os.path.join(d, "cover-a.img"), (1000, 1000))
             cache.store("cover-b.img", b"b")
-            time.sleep(0.02)
+            os.utime(os.path.join(d, "cover-b.img"), (2000, 2000))
             cache.store("cover-c.img", b"c")
             self.assertEqual(sorted(os.listdir(d)), ["cover-b.img", "cover-c.img"])
             self.assertEqual(cache.load("cover-b.img"), b"b")
@@ -462,6 +481,27 @@ class DiskCoverCacheTest(unittest.TestCase):
         cache = DiskCoverCache("/proc/nao-existe/ytmtray", "cover-*.img", 2)
         self.assertIsNone(cache.store("cover-a.img", b"a"))
         self.assertIsNone(cache.load("cover-a.img"))
+
+    def test_max_entries_zero_nao_poda(self):
+        from ytmtray.storage import DiskCoverCache
+
+        with tempfile.TemporaryDirectory() as d:
+            cache = DiskCoverCache(d, "cover-*.img", 0)
+            cache.store("cover-a.img", b"a")
+            cache.store("cover-b.img", b"b")
+            self.assertEqual(sorted(os.listdir(d)), ["cover-a.img", "cover-b.img"])
+
+    def test_caminho_fora_da_pasta_e_rejeitado(self):
+        from ytmtray.storage import DiskCoverCache
+
+        with tempfile.TemporaryDirectory() as d:
+            cache = DiskCoverCache(d, "cover-*.img", 2)
+            cache.store("cover-a.img", b"a")
+            self.assertIsNone(cache.load("../fora.img"))
+            self.assertIsNone(cache.store("../fora.img", b"x"))
+            with self.assertRaises(ValueError):
+                cache.path_for("")
+            self.assertEqual(os.listdir(d), ["cover-a.img"])
 
 
 class AtomicWriteTest(unittest.TestCase):
@@ -491,3 +531,13 @@ class AtomicWriteTest(unittest.TestCase):
                 write_json_atomic(path, {"x": object()})
             with open(path, encoding="utf-8") as fh:
                 self.assertEqual(json.load(fh), {"ok": True})
+            self.assertEqual(os.listdir(d), ["state.json"])
+
+    def test_falha_nao_deixa_tmp(self):
+        from ytmtray.storage import write_json_atomic
+
+        with tempfile.TemporaryDirectory() as d:
+            path = os.path.join(d, "state.json")
+            with self.assertRaises(TypeError):
+                write_json_atomic(path, {"x": object()})
+            self.assertEqual(os.listdir(d), [])

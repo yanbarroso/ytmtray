@@ -16,7 +16,7 @@ import argparse
 import os
 import sys
 
-from .backend import BROWSER_JSON, CONFIG_DIR
+from .storage import BROWSER_JSON, CONFIG_DIR
 
 # ordem de preferência no modo automático
 BROWSERS = ("brave", "chrome", "chromium", "edge", "vivaldi", "opera", "firefox")
@@ -30,7 +30,12 @@ def _from_curl(text: str) -> str | None:
     if "curl" not in text:
         return None
     found = re.findall(r"-H\s+'([^']+)'", text) + re.findall(r"-H\s+\"([^\"]+)\"", text)
-    cookies = re.findall(r"-b\s+'([^']+)'", text) + re.findall(r"--cookie\s+'([^']+)'", text)
+    cookies = (
+        re.findall(r"-b\s+'([^']+)'", text)
+        + re.findall(r'-b\s+"([^"]+)"', text)
+        + re.findall(r"--cookie\s+'([^']+)'", text)
+        + re.findall(r'--cookie\s+"([^"]+)"', text)
+    )
     if cookies:
         found.append(f"cookie: {cookies[0]}")
     return "\n".join(found) if found else None
@@ -107,6 +112,8 @@ def _validate(filepath: str) -> tuple[bool, str]:
 
 
 def _manual() -> int:
+    import tempfile
+
     import ytmusicapi
 
     print(
@@ -119,8 +126,22 @@ def _manual() -> int:
         return 1
     headers = _from_curl(raw) or raw
     os.makedirs(CONFIG_DIR, exist_ok=True)
-    ytmusicapi.setup(filepath=BROWSER_JSON, headers_raw=headers)
-    os.chmod(BROWSER_JSON, 0o600)
+    fd, tmp = tempfile.mkstemp(dir=CONFIG_DIR, prefix=".browser-")
+    os.close(fd)
+    try:
+        ytmusicapi.setup(filepath=tmp, headers_raw=headers)
+        os.chmod(tmp, 0o600)
+        ok, msg = _validate(tmp)
+        if not ok:
+            print(f"login inválido ({msg})")
+            return 1
+        os.replace(tmp, BROWSER_JSON)
+    except Exception as exc:
+        print(f"falhou: {type(exc).__name__}: {exc}")
+        return 1
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
     print(f"ok: {BROWSER_JSON}")
     print("reinicie o ytmtray para carregar as playlists.")
     return 0

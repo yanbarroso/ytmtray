@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import sys
+
 from gi.repository import GLib
 
 
@@ -41,7 +43,8 @@ class StreamVolume:
             )
             gi.require_version("Gvc", "1.0")
             from gi.repository import Gvc
-        except Exception:
+        except Exception as exc:
+            print(f"ytmtray: mixer: {type(exc).__name__}: {exc}", file=sys.stderr)
             return False
 
         self._Gvc = Gvc
@@ -83,6 +86,8 @@ class StreamVolume:
         if not (self._stream and self._mc):
             return False
         max_norm = self._mc.get_vol_max_norm()
+        if not max_norm:
+            return False
         self._stream.set_volume(int(max_norm * self._vol / 100))
         self._stream.push_volume()
         return False

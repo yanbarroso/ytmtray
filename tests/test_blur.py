@@ -11,7 +11,21 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from ytmtray.backend import Backend
 
 
+def _require_display():
+    import gi
+
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gtk
+
+    if not Gtk.init_check():
+        raise unittest.SkipTest("sem display gráfico")
+
+
 class BlurPrefsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        _require_display()
+
     def test_popup_nao_sobrescreve_preferencias_globais_do_bms(self):
         from ytmtray.ui import popup as popup_mod
 
@@ -21,7 +35,6 @@ class BlurPrefsTest(unittest.TestCase):
             "enable-all": False,
         }[k]
         settings.get_strv.return_value = ["dev.yan.ytmtray", "ytmtray"]
-        settings.get_int.return_value = 16
         root = mock.Mock()
         root.get_boolean.return_value = False
 
@@ -43,7 +56,6 @@ class BlurPrefsTest(unittest.TestCase):
             popup = popup_mod.Popup(app, backend)
         self.assertIn("popup-card-blur", popup.get_child().get_css_classes())
         settings.set_boolean.assert_not_called()
-        settings.set_int.assert_not_called()
         settings.set_strv.assert_not_called()
 
     def test_popup_garante_whitelist_quando_falta(self):
@@ -79,6 +91,10 @@ class BlurPrefsTest(unittest.TestCase):
 
 class BlurFallbackTest(unittest.TestCase):
     """O popup fica opaco quando o Blur my Shell pausa o blur no modo economia."""
+
+    @classmethod
+    def setUpClass(cls):
+        _require_display()
 
     def _available(self, blur=True, power_saver=True, energy=False):
         from ytmtray.ui import popup as popup_mod

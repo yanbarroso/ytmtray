@@ -77,6 +77,7 @@ class PlaylistsTab(Gtk.Box):
         self.playlist_stack.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
         self._pl_prefetch_timer = 0
         self._pl_hover_timer = 0
+        self._pl_hidden = False
 
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.pl_list_filter = Gtk.SearchEntry()
@@ -102,17 +103,24 @@ class PlaylistsTab(Gtk.Box):
         self.append(self.playlist_stack)
 
     def on_shown(self):
+        self._pl_hidden = False
         # ao entrar na aba: cache na hora + refresh em segundo plano
         if self.backend.auth:
             self.ensure_loaded(force=True)
 
     def on_hidden(self):
-        # saiu da aba: mata o prefetch e solta a memória das playlists
+        self._pl_hidden = True
+        # saiu da aba: mata timers e o prefetch, solta a memória das playlists
+        self._hover_cancel()
+        if self._pl_prefetch_timer:
+            GLib.source_remove(self._pl_prefetch_timer)
+            self._pl_prefetch_timer = 0
         self.backend.cancel_prefetch()
 
     # ---------- login ----------
 
     def show_auth(self, result):
+        result = result or (False, "Falha ao validar login")
         self._auth = result
         self.backend.auth = result[0]
         self._apply_auth()
@@ -198,14 +206,6 @@ class PlaylistsTab(Gtk.Box):
 
     # ---------- lista ----------
 
-    def _on_lib_visible(self):
-        if self.stack.get_visible_child_name() != "library":
-            # saiu da aba: mata o prefetch e solta a memória das playlists
-            self.backend.cancel_prefetch()
-            return
-        if self.backend.auth:
-            self.ensure_loaded(force=True)
-
     def ensure_loaded(self, force=False):
         """Cache-first: renderiza o disco na hora e atualiza em segundo plano."""
         if not self.backend.auth or self.playlists_loading:
@@ -225,6 +225,7 @@ class PlaylistsTab(Gtk.Box):
 
     def _playlists_ready(self, items):
         self.playlists_loading = False
+        items = items or []
         # refresh vazio com lista já cheia cheira a falha de rede: mantém a antiga
         if items or not self._playlist_items:
             self._set_playlists(list(items))
@@ -265,6 +266,8 @@ class PlaylistsTab(Gtk.Box):
 
     def _pl_prefetch_visible(self):
         """Depois de 400 ms sem mexer na lista, pré-carrega o que está na tela."""
+        if self._pl_hidden:
+            return
         if self._pl_prefetch_timer:
             GLib.source_remove(self._pl_prefetch_timer)
         self._pl_prefetch_timer = GLib.timeout_add(400, self._pl_prefetch_now)
@@ -347,15 +350,8 @@ class PlaylistsTab(Gtk.Box):
         # backend ganhar fila completa para playlists não carregadas
         self.backend.playlist_page(
             pid, 0, 100,
-            lambda res: self._on_play(res.get("tracks") or [], True),
+            lambda res: self._on_play((res or {}).get("tracks") or [], True),
         )
-
-    def _refresh_playlists(self):
-        if not hasattr(self, "playlist_list") or not self.backend.auth:
-            return
-        if not self._playlist_items:
-            show_loading(self.playlist_list)
-        self.ensure_loaded(force=True)
 
     # ---------- capas ----------
 

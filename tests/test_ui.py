@@ -443,3 +443,27 @@ class PollingTest(unittest.TestCase):
         popup.hide()
         roda()
         self.assertEqual(popup.player_bar._tick_id, 0)
+
+
+class PopupStateTest(unittest.TestCase):
+    def test_estado_nao_dicionario_nao_quebra(self):
+        import gi
+
+        gi.require_version("Gtk", "4.0")
+        from gi.repository import Gtk
+
+        if not Gtk.init_check():
+            self.skipTest("sem display gráfico")
+
+        import tempfile
+
+        from ytmtray.ui import Popup
+
+        with tempfile.TemporaryDirectory() as d:
+            state = os.path.join(d, "state.json")
+            with open(state, "w", encoding="utf-8") as fh:
+                fh.write("[1, 2, 3]")
+            b = Backend()
+            b.check_auth = lambda _cb: None
+            popup = Popup(None, b, state_file=state)
+            self.assertEqual(popup._last_tab, "search")

@@ -90,3 +90,36 @@ class SnapshotTest(unittest.TestCase):
                 self.b.update_snapshot()
                 self.assertEqual(pedidos, ["http://x/1", "http://x/2"])
                 self.assertTrue(self.b.snapshot["art"].endswith("cover-v1.img"))
+
+
+class AdapterTest(unittest.TestCase):
+    def test_seek_absoluto_e_can_go_next_no_fim(self):
+        from ytmtray.mpris import build_adapter
+
+        b = Backend()
+        adapter = build_adapter(b)
+        seeks = []
+        b.seek = lambda s: seeks.append(s)
+        adapter.seek(12_500_000)
+        adapter.seek(-1_000_000)
+        loop = GLib.MainLoop()
+
+        def esperar():
+            if len(seeks) >= 2:
+                loop.quit()
+                return False
+            return True
+
+        GLib.timeout_add(10, esperar)
+        GLib.timeout_add_seconds(1, lambda: (loop.quit(), False)[-1])
+        loop.run()
+        self.assertEqual(seeks, [12.5, 0.0])
+        self.assertFalse(hasattr(adapter, "set_position"))
+
+        b.queue = [Track("a", "a"), Track("b", "b")]
+        b.index = 1
+        b.repeat = "all"
+        b.shuffle = False
+        self.assertFalse(adapter.can_go_next())
+        b.shuffle = True
+        self.assertTrue(adapter.can_go_next())

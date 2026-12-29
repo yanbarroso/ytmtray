@@ -94,7 +94,6 @@ searchentry entry:focus-within {
   padding: 2px;
 }
 .dim { opacity: 0.62; }
-.dim-label { opacity: 0.62; }
 .chip {
   padding: 2px 9px;
   min-height: 22px;

@@ -37,13 +37,13 @@ class SearchTab(Gtk.Box):
         self._on_open_tab = on_open_tab
         self._library = library
         self._search_timer = 0
+        self._search_token = 0
+        self._detail_token = 0
         self._results = None
-        self._shown = 18
+        self._shown = 20
         self._filter = "songs"
         self._query = ""
         self._detail_tracks = []
-        self._detail_kind = ""
-        self._detail_id = ""
         self._search_covers = DiskCoverCache(
             os.path.join(GLib.get_user_cache_dir(), "ytmtray", "search-covers"),
             "sr-*.img",
@@ -128,6 +128,10 @@ class SearchTab(Gtk.Box):
                 other.set_active(False)
         self._filter = key
         if self._query:
+            if self._search_timer:
+                GLib.source_remove(self._search_timer)
+                self._search_timer = 0
+            self._search_token += 1
             self._run_search(self._query)
 
     def _on_search_changed(self, entry):
@@ -135,6 +139,7 @@ class SearchTab(Gtk.Box):
         if self._search_timer:
             GLib.source_remove(self._search_timer)
             self._search_timer = 0
+        self._search_token += 1
         query = entry.get_text().strip()
         self._query = query
         if not query:
@@ -145,13 +150,18 @@ class SearchTab(Gtk.Box):
 
     def _run_search(self, query):
         self._search_timer = 0
-        self._shown = 18
+        self._shown = 20
         show_loading(self.search_list)
-        self.backend.search_filter(query, self._filter, self._set_results)
+        token = self._search_token
+        self.backend.search_filter(
+            query, self._filter, lambda res, t=token: self._set_results(res, t)
+        )
         return GLib.SOURCE_REMOVE
 
-    def _set_results(self, result):
-        self._results = result
+    def _set_results(self, result, token=None):
+        if token is not None and token != self._search_token:
+            return
+        self._results = result or []
         self._render_results()
 
     def _on_search_scroll(self, adj):
@@ -159,7 +169,7 @@ class SearchTab(Gtk.Box):
             return
         if adj.get_value() >= adj.get_upper() - adj.get_page_size() - 80:
             if self._shown < len(self._results):
-                self._shown += 18
+                self._shown += 20
                 self._render_results()
 
     def _render_results(self):
@@ -234,28 +244,33 @@ class SearchTab(Gtk.Box):
 
     def open_detail(self, kind, browse_id, title):
         self._on_open_tab("search")
-        self._detail_kind = kind
-        self._detail_id = browse_id
+        self._detail_token += 1
+        token = self._detail_token
         self.search_stack.set_visible_child_name("detail")
         if kind == "playlist":
             self.search_detail_pages.set_visible_child_name("playlist")
             self.search_detail.open({"id": browse_id, "title": title})
             return
+        self.backend.pin_playlist(None)
         self.search_detail_pages.set_visible_child_name("tracks")
         self.detail_header.set_title(title)
         self.detail_header.set_subtitle("")
         self._detail_tracks = []
         show_loading(self.detail_list)
+        cb = lambda res, t=token: self._show_detail(res, t)
         if kind == "artist":
-            self.backend.artist_tracks(browse_id, self._show_detail)
+            self.backend.artist_tracks(browse_id, cb)
         else:
-            self.backend.album_tracks(browse_id, self._show_detail)
+            self.backend.album_tracks(browse_id, cb)
 
     def _search_detail_back(self):
         self.backend.pin_playlist(None)
         self.search_stack.set_visible_child_name("results")
 
-    def _show_detail(self, tracks):
+    def _show_detail(self, tracks, token=None):
+        if token is not None and token != self._detail_token:
+            return
+        tracks = tracks or []
         self._detail_tracks = tracks
         clear_listbox(self.detail_list)
         if not tracks:

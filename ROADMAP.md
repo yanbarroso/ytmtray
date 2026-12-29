@@ -10,7 +10,7 @@ decisões estruturais vão para [`docs/adr/`](./docs/adr/).
 | Fase | Itens | Foco | Status |
 |---|---|---|---|
 | 0 — Correções e base | R0–R3 | Fila/ordem, concorrência do backend, pool de threads, escrita atômica | R0–R3 feitos |
-| 1 — Consumo e UX | R4–R7, R10 (parte), R12 | Polling ocioso, detalhe único, shuffle com cache, capas na busca, BMS, limpezas | R4–R6, R10, R12 feitos; falta R7 |
+| 1 — Consumo e UX | R4–R7, R10 (parte), R12 | Polling ocioso, detalhe único, shuffle com cache, capas na busca, BMS, limpezas | R4–R7, R10, R12 feitos |
 | 2 — Arquitetura | R8–R9 | Fatiar `Backend`, trocar mixins por componentes | feito |
 | 3 — Ferramental | R11 | `pyproject.toml`, `ruff`, `pytest`, testes divididos | feito |
 
@@ -397,7 +397,11 @@ intactos (só usam backend + `show`/`hide`/`toggle`). `_refresh_playlists`
 
 ## Backlog (fora do roadmap, pedido do usuário em 2026-12-15)
 
-### R13 — Embaralhar inteligente (smart shuffle) (feito)
+### R13 — Embaralhar inteligente (smart shuffle) (substituído/removido: fila embaralhada)
+
+Substituído pelo embaralhamento da própria fila: a faixa escolhida fica na
+frente, o resto vem embaralhado e "próxima" segue a ordem exibida, recomeçando
+no fim. Registro histórico do plano antigo abaixo.
 
 Copiar os players grandes: aleatoriedade que não é aleatória — faixas da fila
 que ainda não tocaram têm prioridade sobre as já tocadas.

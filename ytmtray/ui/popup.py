@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 
 from gi.repository import Gdk, Gio, GLib, Gtk
 
@@ -33,7 +34,8 @@ def _blur_shell_settings(schema_name: str = BMS_SCHEMA):
         if not os.path.isdir(path):
             continue
         source = Gio.SettingsSchemaSource.new_from_directory(path, source, False)
-        break
+        if source.lookup(schema_name, False):
+            break
     schema = source.lookup(schema_name, False) if source else None
     return Gio.Settings.new_full(schema, None, None) if schema else None
 
@@ -47,9 +49,10 @@ def _power_saver_active() -> bool:
 
 
 class Popup(Gtk.Window):
-    def __init__(self, app, backend: Backend):
+    def __init__(self, app, backend: Backend, *, state_file=None):
         super().__init__(application=app)
         self.backend = backend
+        self._state_file = state_file or STATE_FILE
         self._layer = None
         self._blur_on = None
         self._shown_tab = None
@@ -204,9 +207,11 @@ class Popup(Gtk.Window):
 
     def _load_state(self):
         try:
-            with open(STATE_FILE) as fh:
+            with open(self._state_file) as fh:
                 data = json.load(fh)
         except Exception:
+            return
+        if not isinstance(data, dict):
             return
         if data.get("last_tab") in TABS:
             self._last_tab = data["last_tab"]
@@ -216,14 +221,14 @@ class Popup(Gtk.Window):
 
     def _save_state(self):
         try:
-            write_json_atomic(STATE_FILE, {
+            write_json_atomic(self._state_file, {
                 "expanded": self._expanded,
                 "last_tab": self._last_tab,
                 "repeat": self.backend.repeat,
                 "shuffle": self.backend.shuffle,
             })
-        except Exception:
-            pass
+        except Exception as exc:
+            print(f"ytmtray: state: {type(exc).__name__}: {exc}", file=sys.stderr)
 
     def _monitor_height(self):
         display = self.get_display()
@@ -419,18 +424,19 @@ class Popup(Gtk.Window):
         settings = _blur_shell_settings()
         self._blur_on = True
         card.remove_css_class("popup-card-opaque")
+        card.remove_css_class("popup-card-blur-light")
         try:
             # só garantimos nossa entrada na whitelist; dynamic-opacity,
             # static-blur e corner-radius são preferências globais do usuário
             # (ver README: o blur do ytmtray exige elas configuradas)
-            if not settings.get_boolean("enable-all"):
+            if settings is not None and not settings.get_boolean("enable-all"):
                 # wm_class no Wayland; "ytmtray" cobre o caso de rodar sem app-id
                 nomes = list(settings.get_strv("whitelist"))
                 faltando = [n for n in ("dev.yan.ytmtray", "ytmtray") if n not in nomes]
                 if faltando:
                     settings.set_strv("whitelist", nomes + faltando)
-        except Exception:
-            return
+        except Exception as exc:
+            print(f"ytmtray: whitelist BMS: {type(exc).__name__}: {exc}", file=sys.stderr)
         # sem margem: o blur cobre o retângulo da janela e arredonda os cantos
         for side in ("top", "bottom", "start", "end"):
             getattr(card, f"set_margin_{side}")(0)
