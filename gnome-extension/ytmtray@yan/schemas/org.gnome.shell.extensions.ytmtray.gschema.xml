@@ -81,10 +81,10 @@
       <summary>Separador entre título, artista e álbum</summary>
     </key>
 
-    <key name="max-title-length" type="i">
-      <default>60</default>
-      <range min="0" max="300" />
-      <summary>Comprimento máximo do texto em caracteres (0 = sem corte)</summary>
+    <key name="max-text-width" type="i">
+      <default>300</default>
+      <range min="0" max="1000" />
+      <summary>Largura máxima do texto em pixels (0 = sem limite)</summary>
     </key>
 
     <key name="left-click-action" enum="org.gnome.shell.extensions.ytmtray.click-action">

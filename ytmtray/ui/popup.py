@@ -63,6 +63,9 @@ class Popup(Gtk.Window):
         self._restored = False
         self._auth_checked = False
         self._on_hide = None
+        self._was_active = False
+        self._shown_mono = 0
+        self._focus_id = 0
         self._load_state()
 
         self._setup_layer()
@@ -127,6 +130,8 @@ class Popup(Gtk.Window):
         # o timer do player segue a visibilidade: parado com o popup fechado
         self.connect("notify::visible",
                      lambda *_: self.player_bar.set_ticking(self.get_visible()))
+        # clique fora (perda de foco apos ter sido ativo) fecha como um popup
+        self.connect("notify::is-active", self._on_active_changed)
         self.connect("close-request", self._on_close_request)
 
     def _ensure_tabs(self):
@@ -529,6 +534,10 @@ class Popup(Gtk.Window):
         return False
 
     def show_popup(self):
+        self._shown_mono = GLib.get_monotonic_time()
+        if self._focus_id:
+            GLib.source_remove(self._focus_id)
+        self._focus_id = GLib.timeout_add(200, self._focus_poll)
         self._ensure_tabs()
         if not self._auth_checked:
             self._auth_checked = True
@@ -543,7 +552,39 @@ class Popup(Gtk.Window):
         if self._expanded and self._last_tab == "search":
             self._focus_search()
 
+    def _is_focused(self):
+        try:
+            return bool(self.get_property("is-active"))
+        except Exception:
+            return False
+
+    def _on_active_changed(self, *_):
+        if self._is_focused():
+            self._was_active = True
+            return
+        if not self.get_visible() or not self._was_active:
+            return
+        # graça pós-abertura: o compositor pode ativar/desativar no present
+        if GLib.get_monotonic_time() - self._shown_mono < 300_000:
+            return
+        self.hide_popup()
+
+    def _focus_poll(self):
+        """Poll de foco: cobre superfícies em que notify::is-active não dispara."""
+        if not self.get_visible():
+            return False
+        if self._is_focused():
+            self._was_active = True
+            return True
+        if self._was_active and GLib.get_monotonic_time() - self._shown_mono >= 300_000:
+            self.hide_popup()
+            return False
+        return True
+
     def hide_popup(self):
+        if self._focus_id:
+            GLib.source_remove(self._focus_id)
+            self._focus_id = 0
         self.hide()
         if self._layer:
             self._layer.set_keyboard_mode(self, self._layer.KeyboardMode.NONE)

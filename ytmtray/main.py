@@ -12,8 +12,9 @@ import time
 import gi
 
 gi.require_version("Gtk", "4.0")
+gi.require_version("Adw", "1")
 
-from gi.repository import Gio, GLib, Gtk  # noqa: E402
+from gi.repository import Adw, Gio, GLib  # noqa: E402
 
 from .core.ipc import IpcClient, IpcServer  # noqa: E402
 from .core.remote import RemoteBackend  # noqa: E402
@@ -108,7 +109,7 @@ def _spawn_popup_process():
         print(f"ytmtray: popup: {type(exc).__name__}: {exc}", file=sys.stderr)
 
 
-class Application(Gtk.Application):
+class Application(Adw.Application):
     def __init__(self):
         super().__init__(
             application_id="dev.yan.ytmtray",

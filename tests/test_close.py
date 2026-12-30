@@ -24,3 +24,66 @@ class CloseRequestTest(unittest.TestCase):
         fake = mock.Mock()
         fake.get_application.return_value = None
         self.assertFalse(Popup._on_close_request(fake))
+
+    def test_perda_de_foco_apos_ativo_esconde_popup(self):
+        from ytmtray.ui.popup import Popup
+
+        fake = mock.Mock()
+        fake.get_property.return_value = False
+        fake._is_focused = lambda: Popup._is_focused(fake)
+        fake.get_visible.return_value = True
+        fake._was_active = True
+        fake._shown_mono = 0
+        Popup._on_active_changed(fake)
+        fake.hide_popup.assert_called_once_with()
+
+    def test_perda_de_foco_na_graca_nao_esconde(self):
+        from gi.repository import GLib
+
+        from ytmtray.ui.popup import Popup
+
+        fake = mock.Mock()
+        fake.get_property.return_value = False
+        fake._is_focused = lambda: Popup._is_focused(fake)
+        fake.get_visible.return_value = True
+        fake._was_active = True
+        fake._shown_mono = GLib.get_monotonic_time()
+        Popup._on_active_changed(fake)
+        fake.hide_popup.assert_not_called()
+
+    def test_sem_ter_sido_ativo_nao_esconde(self):
+        from ytmtray.ui.popup import Popup
+
+        fake = mock.Mock()
+        fake.get_property.return_value = False
+        fake._is_focused = lambda: Popup._is_focused(fake)
+        fake.get_visible.return_value = True
+        fake._was_active = False
+        fake._shown_mono = 0
+        Popup._on_active_changed(fake)
+        fake.hide_popup.assert_not_called()
+
+    def test_poll_sem_foco_esconde(self):
+        from ytmtray.ui.popup import Popup
+
+        fake = mock.Mock()
+        fake.get_property.return_value = False
+        fake._is_focused = lambda: Popup._is_focused(fake)
+        fake.get_visible.return_value = True
+        fake._was_active = True
+        fake._shown_mono = 0
+        self.assertFalse(Popup._focus_poll(fake))
+        fake.hide_popup.assert_called_once_with()
+
+    def test_poll_com_foco_marca_ativo_e_segue(self):
+        from ytmtray.ui.popup import Popup
+
+        fake = mock.Mock()
+        fake.get_property.return_value = True
+        fake._is_focused = lambda: Popup._is_focused(fake)
+        fake.get_visible.return_value = True
+        fake._was_active = False
+        fake._shown_mono = 0
+        self.assertTrue(Popup._focus_poll(fake))
+        self.assertTrue(fake._was_active)
+        fake.hide_popup.assert_not_called()

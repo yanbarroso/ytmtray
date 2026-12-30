@@ -51,8 +51,8 @@ export default class YtmTrayPreferences extends ExtensionPreferences {
         labelGroup.add(this._makeSwitchRow(settings, 'show-artist', _('Mostrar artista')));
         labelGroup.add(this._makeSwitchRow(settings, 'show-album', _('Mostrar álbum')));
         labelGroup.add(this._makeEntryRow(settings, 'separator', _('Separador')));
-        labelGroup.add(this._makeSpinRow(settings, 'max-title-length',
-            _('Comprimento máximo'), _('Caracteres antes de cortar (0 = sem corte)'), 0, 300, 5));
+        labelGroup.add(this._makeSpinRow(settings, 'max-text-width',
+            _('Largura máxima do texto'), _('Largura máxima em pixels (0 = sem limite)'), 0, 1000, 10));
 
         // ---------- Cliques e rolagem ----------
         const clickGroup = new Adw.PreferencesGroup({

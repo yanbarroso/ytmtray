@@ -29,9 +29,10 @@ const CLICK_ACTIONS = ['open-popup', 'play-pause', 'next-track', 'previous-track
 
 const YtmIndicator = GObject.registerClass(
 class YtmIndicator extends PanelMenu.Button {
-    _init(settings) {
+    _init(settings, extension) {
         super._init(0.0, 'ytmtray', false);
         this._settings = settings || null;
+        this._extension = extension || null;
 
         this._destroyed = false;
         this._polling = false;
@@ -229,6 +230,21 @@ class YtmIndicator extends PanelMenu.Button {
         const open = new PopupMenu.PopupMenuItem('Abrir player');
         open.connect('activate', () => this._doAction('open-popup'));
         this.menu.addMenuItem(open);
+
+        const cfg = new PopupMenu.PopupMenuItem('Configurações');
+        cfg.connect('activate', () => {
+            if (this._extension?.openPreferences)
+                this._extension.openPreferences();
+            else {
+                try {
+                    Gio.Subprocess.new(['gnome-extensions', 'prefs', 'ytmtray@yan'],
+                        Gio.SubprocessFlags.NONE);
+                } catch (e) {
+                    console.error(`[ytmtray-ext] prefs falhou: ${e.message}`);
+                }
+            }
+        });
+        this.menu.addMenuItem(cfg);
 
         this._toggleItem = new PopupMenu.PopupMenuItem('Tocar / pausar');
         this._toggleItem.connect('activate', () => this._call('PlayPause'));
@@ -600,9 +616,8 @@ class YtmIndicator extends PanelMenu.Button {
         if (this._bool('show-album', false) && album)
             parts.push(album);
         let text = hasTrack ? parts.join(this._str('separator', ' · ')) : '';
-        const maxLen = this._int('max-title-length', 60);
-        if (maxLen > 0 && text.length > maxLen)
-            text = `${text.slice(0, maxLen - 1)}…`;
+        const maxW = this._int('max-text-width', 300);
+        this._label.style = maxW > 0 ? `max-width: ${maxW}px;` : '';
         this._label.text = text;
         this._label.visible = hasTrack && !!text;
         this.visible = hasTrack || !this._bool('hide-when-idle', false);
@@ -709,7 +724,7 @@ export default class YtmTrayExtension extends Extension {
 
     _addIndicator() {
         this._indicator?.destroy();
-        this._indicator = new YtmIndicator(this._settings);
+        this._indicator = new YtmIndicator(this._settings, this);
         const pos = PANEL_POSITIONS[this._settings.get_enum('panel-position')] ?? 'left';
         const idx = this._settings.get_int('panel-index');
         Main.panel.addToStatusArea(this.uuid, this._indicator, idx, pos);
