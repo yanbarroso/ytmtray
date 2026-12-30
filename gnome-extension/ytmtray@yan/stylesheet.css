@@ -2,3 +2,70 @@
   font-feature-settings: "tnum";
   margin-left: 6px;
 }
+
+.ytm-menu-title {
+  font-weight: bold;
+  font-size: 11pt;
+}
+
+.ytm-menu-artist {
+  color: rgba(255, 255, 255, 0.65);
+  font-size: 10pt;
+  margin-top: 2px;
+}
+
+.ytm-time {
+  font-size: 9pt;
+  color: rgba(255, 255, 255, 0.65);
+  font-feature-settings: "tnum";
+}
+
+.ytm-menu-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 20px;
+  background-color: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+.ytm-menu-btn:hover {
+  background-color: rgba(255, 255, 255, 0.16);
+}
+
+.ytm-play-btn {
+  width: 48px;
+  height: 48px;
+  border-radius: 24px;
+}
+
+.ytm-flat-btn {
+  width: 28px;
+  height: 28px;
+  border-radius: 14px;
+  color: #ffffff;
+}
+
+.ytm-flat-btn:hover {
+  background-color: rgba(255, 255, 255, 0.12);
+}
+
+.ytm-on {
+  background-color: #e95420;
+}
+
+.ytm-seek-track {
+  background-color: rgba(255, 255, 255, 0.25);
+  border-radius: 2px;
+}
+
+.ytm-seek-fill {
+  background-color: #e95420;
+  border-radius: 2px;
+}
+
+.ytm-vol-label {
+  width: 36px;
+  color: rgba(255, 255, 255, 0.65);
+  font-size: 9pt;
+  font-feature-settings: "tnum";
+}
