@@ -81,8 +81,10 @@ class PlayerStateTest(unittest.TestCase):
         self.assertEqual((self.b.repeat, self.b.shuffle), ("one", True))
         # mudança vinda de fora aparece no botão
         self.b.set_repeat("off")
-        popup.player_bar._tick()
-        self.assertEqual(popup.player_bar.repeat_btn.get_tooltip_text(), "Repetir: desligado")
+        fila = popup.tab("queue")
+        fila.refresh()
+        self.assertEqual(fila.repeat_btn.get_tooltip_text(), "Repetir: desligado")
+        self.assertTrue(fila.shuffle_btn.get_active())
 
     def test_repetir_faixa_toca_o_mesmo_indice_no_eof(self):
         tocadas = []
@@ -172,9 +174,91 @@ class PopupBugsTest(unittest.TestCase):
         self.queue.refresh()
         self.assertTrue(self.queue._top.get_visible())
         self.assertEqual(self.queue.queue_footer.get_text(), "1 faixa · 1:00")
+        self.b.queue, self.b.index = list(self.tracks), 2
+        self.queue.refresh()
+        self.assertEqual(self.queue.queue_footer.get_text(), "3 de 4 · 4:00")
         self.b.queue, self.b.index = [], -1
         self.queue.refresh()
         self.assertFalse(self.queue._top.get_visible())
+
+    def test_modos_da_fila_mudam_o_backend(self):
+        self.b.queue, self.b.index = list(self.tracks), 2
+        self.queue.refresh()
+        self.queue.repeat_btn.emit("clicked")
+        self.assertEqual(self.b.repeat, "all")
+        self.assertTrue(self.queue.repeat_btn.has_css_class("accent"))
+        self.queue.shuffle_btn.set_active(True)
+        self.assertTrue(self.b.shuffle)
+        # a atual vem para o começo e segue marcada
+        self.assertEqual(self.b.index, 0)
+        self.assertEqual(self._tocando(self.queue.queue_list), ["v2"])
+
+    def test_refletir_o_modo_nao_embaralha_de_novo(self):
+        self.b.set_shuffle = mock.Mock()
+        self.b.shuffle = True
+        self.queue.refresh()
+        self.assertTrue(self.queue.shuffle_btn.get_active())
+        self.b.set_shuffle.assert_not_called()
+
+    def test_limpar_pede_confirmacao(self):
+        self.b.clear_queue = mock.Mock()
+        self.b.queue, self.b.index = list(self.tracks), 0
+        self.queue.refresh()
+        self.assertTrue(self.queue.clear_confirm.is_ancestor(
+            self.queue.clear_btn.get_popover()))
+        self.b.clear_queue.assert_not_called()
+        self.queue.clear_confirm.emit("clicked")
+        self.b.clear_queue.assert_called_once_with()
+
+    def test_acoes_do_menu_agem_na_linha_certa(self):
+        self.b.queue, self.b.index = list(self.tracks), 0
+        ids = lambda: [t.video_id for t in self.b.queue]  # noqa: E731
+        dict(self.queue._menu_items(3))["Tocar a seguir"]()
+        self.assertEqual(ids(), ["v0", "v3", "v1", "v2"])
+        dict(self.queue._menu_items(3))["Subir"]()
+        self.assertEqual(ids(), ["v0", "v3", "v2", "v1"])
+        dict(self.queue._menu_items(1))["Descer"]()
+        self.assertEqual(ids(), ["v0", "v2", "v3", "v1"])
+        dict(self.queue._menu_items(1))["Remover da fila"]()
+        self.assertEqual(ids(), ["v0", "v3", "v1"])
+
+    def test_arraste_marca_o_lado_em_que_a_faixa_cai(self):
+        self.b.queue, self.b.index = list(self.tracks), 0
+        self.queue.refresh()
+        rows = self.queue._rows
+        self.queue._drag_index = 1
+        self.queue._mark_drop(rows[3])
+        self.assertTrue(rows[3].has_css_class("drop-after"))
+        self.queue._mark_drop(rows[0])
+        self.assertFalse(rows[3].has_css_class("drop-after"))
+        self.assertTrue(rows[0].has_css_class("drop-before"))
+        self.queue._mark_drop(rows[1])
+        self.assertFalse(rows[1].has_css_class("drop-before"))
+        self.queue._mark_drop(None)
+
+    def test_arraste_mantem_o_popup_aberto(self):
+        self.assertFalse(self.popup._keeps_open())
+        self.b.queue, self.b.index = list(self.tracks), 0
+        self.queue.refresh()
+        origem = mock.Mock()
+        origem.get_widget.return_value = self.queue._rows[1]
+        self.queue._on_drag_begin(origem)
+        self.assertTrue(self.popup._keeps_open())
+        self.queue._on_drag_end(origem)
+        self.assertTrue(self.popup._keeps_open())
+        _roda(600)
+        self.assertFalse(self.popup._keeps_open())
+
+    def test_linha_atual_recebe_fundo_e_icone(self):
+        self.b.queue, self.b.index = list(self.tracks), 1
+        self.queue.refresh()
+        linhas = [r.get_child() for r in self.queue._rows]
+        self.assertTrue(linhas[1].has_css_class("playing"))
+        self.b.index = 2
+        self.queue.refresh()
+        self.assertFalse(linhas[1].has_css_class("playing"))
+        self.assertTrue(linhas[2].has_css_class("playing"))
+        self.assertTrue(linhas[2]._cover._playing_icon.get_visible())
 
     def test_textos_de_duracao_e_contagem(self):
         from ytmtray.ui.common import _fmt, _plural
@@ -196,7 +280,7 @@ class PlayerHeaderTest(unittest.TestCase):
         self.b.seek = mock.Mock()
         self.b.set_like = mock.Mock()
         self.bar = PlayerBar(
-            self.b, on_open_tab=lambda *_: None, on_state_changed=lambda: None)
+            self.b, on_open_tab=lambda *_: None)
         self.botoes = (self.bar.like_btn, self.bar.prev_btn,
                        self.bar.play_btn, self.bar.next_btn)
 

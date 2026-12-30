@@ -88,6 +88,7 @@ class CoverImage(Gtk.Overlay):
         self._icon.add_css_class("dim")
         self._icon.set_can_target(False)
         self.add_overlay(self._icon)
+        self._playing_icon = None
 
         self._apply_size(size)
 
@@ -104,6 +105,18 @@ class CoverImage(Gtk.Overlay):
         if self._raw_data:
             self._cover_gen += 1
             self._apply_bytes(self._raw_data)
+
+    def set_playing(self, playing: bool):
+        """Ícone de som sobre a capa; criado só na linha que precisar."""
+        if self._playing_icon is None:
+            if not playing:
+                return
+            self._playing_icon = Gtk.Image.new_from_icon_name(
+                "audio-volume-high-symbolic")
+            self._playing_icon.add_css_class("cover-playing")
+            self._playing_icon.set_can_target(False)
+            self.add_overlay(self._playing_icon)
+        self._playing_icon.set_visible(playing)
 
     def set_bytes(self, data: bytes, *, keep_raw: bool = True) -> bool:
         if not data:
@@ -160,17 +173,17 @@ class TrackRow(Gtk.Box):
         playing: bool = False,
         on_play=None,
         actions: list[tuple[str, str, object]] | None = None,
+        hover_action: tuple[str, str, object] | None = None,
         menu_widget: Gtk.Widget | None = None,
         menu_builder=None,
         cover_size: int = 0,
         clickable: bool = True,
     ):
-        super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        # respiro vem do css (padding): o fundo da faixa atual é pintado aqui,
+        # não na linha da lista. Tocar no pai durante o bind da ListView
+        # derruba o app: ele ainda é uma referência flutuante
         self.add_css_class("track-row")
-        self.set_margin_top(6)
-        self.set_margin_bottom(6)
-        self.set_margin_start(8)
-        self.set_margin_end(6)
 
         self._track = None
         self._on_play = None
@@ -216,7 +229,25 @@ class TrackRow(Gtk.Box):
         self._dur.add_css_class("caption")
         self._dur.set_valign(Gtk.Align.CENTER)
         self._dur.set_visible(False)
-        self.append(self._dur)
+        if hover_action is None:
+            self.append(self._dur)
+        else:
+            # duração e botão dividem o mesmo espaço (troca no css .row-swap):
+            # o título não muda de largura no hover
+            icon, tip, cb = hover_action
+            btn = Gtk.Button.new_from_icon_name(icon)
+            btn.add_css_class("flat")
+            btn.set_tooltip_text(tip)
+            btn.set_halign(Gtk.Align.CENTER)
+            btn.set_valign(Gtk.Align.CENTER)
+            btn.connect("clicked", lambda *_: cb())
+            swap = Gtk.Overlay()
+            swap.add_css_class("row-swap")
+            swap.set_size_request(44, -1)
+            swap.set_child(self._dur)
+            swap.add_overlay(btn)
+            swap.set_measure_overlay(btn, True)
+            self.append(swap)
 
         self._actions_box = Gtk.Box(spacing=0)
         self._actions_box.add_css_class("row-actions")
@@ -282,6 +313,12 @@ class TrackRow(Gtk.Box):
         return self._cover.set_bytes(data, keep_raw=False)
 
     def set_playing(self, playing: bool):
+        if playing:
+            self.add_css_class("playing")
+        else:
+            self.remove_css_class("playing")
+        if self._cover is not None:
+            self._cover.set_playing(bool(playing))
         # com capa, a própria capa marca a faixa atual (sem ícone de eq)
         self._eq.set_visible(bool(playing) and self._cover is None)
         self._title.remove_css_class("song-title")
@@ -297,6 +334,8 @@ class TrackRow(Gtk.Box):
             btn.set_tooltip_text(tip)
             btn.connect("clicked", lambda *_, fn=cb: fn())
             self._actions_box.append(btn)
+        # vazia, ainda somaria o espaçamento da linha
+        self._actions_box.set_visible(bool(actions))
 
     def set_track(self, track, *, playing: bool = False, on_play=None, actions=None):
         self._track = track

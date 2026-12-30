@@ -113,8 +113,8 @@ searchentry entry:focus-within {
   border-color: alpha(@borders, 0.6);
 }
 .chip:checked {
-  background: @accent_bg_color;
-  color: @accent_fg_color;
+  background: alpha(@accent_bg_color, 0.20);
+  color: @accent_color;
   border-color: transparent;
 }
 .accent { color: @accent_color; }
@@ -127,34 +127,62 @@ searchentry entry:focus-within {
 .track-row:focus-within .row-actions,
 row:hover .row-actions,
 row:focus-within .row-actions { opacity: 1; }
+/* fila: a duração dá lugar ao botão de remover, no mesmo espaço */
+.row-swap button { opacity: 0; transition: opacity 120ms ease; }
+.row-swap .duration { transition: opacity 120ms ease; }
+row:hover .row-swap button,
+row:focus-visible .row-swap button,
+.row-swap:focus-within button { opacity: 1; }
+row:hover .row-swap .duration,
+row:focus-visible .row-swap .duration,
+.row-swap:focus-within .duration { opacity: 0; }
+/* um só estilo de lista (ListBox e ListView) */
+list.boxed-list,
 listview.track-list {
   background: alpha(@theme_fg_color, 0.04);
   border-radius: 12px;
   border: 1px solid alpha(@borders, 0.4);
+  box-shadow: none;
 }
+list.boxed-list > row,
 listview.track-list > row {
+  background: transparent;
   border-bottom: 1px solid alpha(@borders, 0.25);
   padding: 0;
 }
+list.boxed-list > row:last-child,
 listview.track-list > row:last-child {
   border-bottom: none;
 }
+list.boxed-list > row.activatable:hover,
 listview.track-list > row:hover {
   background: alpha(@theme_fg_color, 0.05);
 }
+.track-row { padding: 6px 6px 6px 8px; }
+.track-row.playing { background: alpha(@accent_bg_color, 0.14); }
+/* som sobre a capa da faixa atual */
+.cover-playing { background: rgba(0, 0, 0, 0.5); color: #ffffff; }
+/* onde a faixa arrastada vai cair */
+row.drop-before { box-shadow: inset 0 2px 0 0 @accent_bg_color; }
+row.drop-after { box-shadow: inset 0 -2px 0 0 @accent_bg_color; }
 .popup-tabs > button {
   min-width: 0;
   padding-left: 10px;
   padding-right: 10px;
 }
+/* neutra: o laranja sólido fica para o play */
 .popup-tabs .tab-active {
-  background-color: @accent_bg_color;
+  background-color: alpha(@theme_fg_color, 0.18);
   background-image: none;
-  color: @accent_fg_color;
+  color: @theme_fg_color;
   border-color: transparent;
   box-shadow: none;
 }
-.toggle-accent:checked { color: @accent_color; }
+.toggle-accent:checked,
+.toggle-accent.accent {
+  color: @accent_color;
+  background: alpha(@accent_bg_color, 0.14);
+}
 .like-btn { opacity: 0.55; }
 /* apagado sem faixa: a opacidade do tema já basta */
 .like-btn:disabled { opacity: 1; }
