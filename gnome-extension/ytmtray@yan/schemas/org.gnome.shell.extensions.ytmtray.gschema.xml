@@ -1,0 +1,138 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<schemalist>
+  <enum id="org.gnome.shell.extensions.ytmtray.panel-position">
+    <value value="0" nick="left" />
+    <value value="1" nick="center" />
+    <value value="2" nick="right" />
+  </enum>
+
+  <enum id="org.gnome.shell.extensions.ytmtray.icon-type">
+    <value value="0" nick="album-art" />
+    <value value="1" nick="playing-status" />
+    <value value="2" nick="app-icon" />
+    <value value="3" nick="none" />
+  </enum>
+
+  <enum id="org.gnome.shell.extensions.ytmtray.click-action">
+    <value value="0" nick="open-popup" />
+    <value value="1" nick="play-pause" />
+    <value value="2" nick="next-track" />
+    <value value="3" nick="previous-track" />
+    <value value="4" nick="volume-up" />
+    <value value="5" nick="volume-down" />
+    <value value="6" nick="nothing" />
+  </enum>
+
+  <schema id="org.gnome.shell.extensions.ytmtray"
+    path="/org/gnome/shell/extensions/ytmtray/">
+
+    <key name="panel-position" enum="org.gnome.shell.extensions.ytmtray.panel-position">
+      <default>'left'</default>
+      <summary>Seção do painel</summary>
+      <description>Em que área da barra superior o indicador fica</description>
+    </key>
+
+    <key name="panel-index" type="i">
+      <default>1</default>
+      <range min="0" max="20" />
+      <summary>Índice na seção do painel</summary>
+    </key>
+
+    <key name="hide-when-idle" type="b">
+      <default>false</default>
+      <summary>Ocultar quando nada está tocando</summary>
+    </key>
+
+    <key name="icon-type" enum="org.gnome.shell.extensions.ytmtray.icon-type">
+      <default>'album-art'</default>
+      <summary>Fonte do ícone</summary>
+      <description>Capa do álbum, símbolo de reprodução, ícone do app ou nenhum</description>
+    </key>
+
+    <key name="icon-size" type="i">
+      <default>18</default>
+      <range min="8" max="64" />
+      <summary>Tamanho do ícone em pixels</summary>
+    </key>
+
+    <key name="icon-spacing" type="i">
+      <default>0</default>
+      <range min="0" max="32" />
+      <summary>Espaço entre ícone e texto em pixels</summary>
+    </key>
+
+    <key name="show-title" type="b">
+      <default>true</default>
+      <summary>Mostrar o título da faixa</summary>
+    </key>
+
+    <key name="show-artist" type="b">
+      <default>true</default>
+      <summary>Mostrar o artista</summary>
+    </key>
+
+    <key name="show-album" type="b">
+      <default>false</default>
+      <summary>Mostrar o álbum</summary>
+    </key>
+
+    <key name="separator" type="s">
+      <default>' · '</default>
+      <summary>Separador entre título, artista e álbum</summary>
+    </key>
+
+    <key name="max-title-length" type="i">
+      <default>60</default>
+      <range min="0" max="300" />
+      <summary>Comprimento máximo do texto em caracteres (0 = sem corte)</summary>
+    </key>
+
+    <key name="left-click-action" enum="org.gnome.shell.extensions.ytmtray.click-action">
+      <default>'open-popup'</default>
+      <summary>Ação do clique esquerdo</summary>
+    </key>
+
+    <key name="middle-click-action" enum="org.gnome.shell.extensions.ytmtray.click-action">
+      <default>'play-pause'</default>
+      <summary>Ação do clique do meio</summary>
+    </key>
+
+    <key name="scroll-up-action" enum="org.gnome.shell.extensions.ytmtray.click-action">
+      <default>'volume-up'</default>
+      <summary>Ação ao rolar para cima</summary>
+    </key>
+
+    <key name="scroll-down-action" enum="org.gnome.shell.extensions.ytmtray.click-action">
+      <default>'volume-down'</default>
+      <summary>Ação ao rolar para baixo</summary>
+    </key>
+
+    <key name="scroll-step" type="i">
+      <default>5</default>
+      <range min="1" max="25" />
+      <summary>Passo de volume por dente do scroll, em porcentagem</summary>
+    </key>
+
+    <key name="show-osd" type="b">
+      <default>true</default>
+      <summary>Mostrar OSD de volume ao rolar</summary>
+    </key>
+
+    <key name="place-popup-below-indicator" type="b">
+      <default>true</default>
+      <summary>Posicionar o popup abaixo do ícone</summary>
+      <description>Desligado, o popup abre onde o compositor colocar</description>
+    </key>
+
+    <key name="show-next-previous" type="b">
+      <default>true</default>
+      <summary>Mostrar Próxima/Anterior no menu</summary>
+    </key>
+
+    <key name="show-quit-item" type="b">
+      <default>true</default>
+      <summary>Mostrar “Sair do ytmtray” no menu</summary>
+    </key>
+
+  </schema>
+</schemalist>

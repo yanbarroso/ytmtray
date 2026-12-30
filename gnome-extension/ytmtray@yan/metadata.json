@@ -2,6 +2,7 @@
   "uuid": "ytmtray@yan",
   "name": "ytmtray",
   "description": "Mostra a faixa do ytmtray no painel (capa + titulo) e abre o popup do player.",
+  "settings-schema": "org.gnome.shell.extensions.ytmtray",
   "shell-version": ["50"],
-  "version": 1
+  "version": 2
 }

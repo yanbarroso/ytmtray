@@ -18,16 +18,20 @@ const PLAYER_PATH = '/org/mpris/MediaPlayer2';
 const PLAYER_IFACE = 'org.mpris.MediaPlayer2.Player';
 const APP = 'dev.yan.ytmtray';
 const APP_PATH = '/dev/yan/ytmtray';
-const MAX_TITLE = 60;
 const POPUP_W = 360;
 // base do painel + 6px: é o vão que o BoxPointer do shell deixa nos popups
 // (Yaru: -boxpointer-gap 4px + -arrow-rise do menu); 4px ficava 2px alto
 const POPUP_GAP = 6;
+const PANEL_POSITIONS = ['left', 'center', 'right'];
+const ICON_TYPES = ['album-art', 'playing-status', 'app-icon', 'none'];
+const CLICK_ACTIONS = ['open-popup', 'play-pause', 'next-track', 'previous-track',
+    'volume-up', 'volume-down', 'nothing'];
 
 const YtmIndicator = GObject.registerClass(
 class YtmIndicator extends PanelMenu.Button {
-    _init() {
+    _init(settings) {
         super._init(0.0, 'ytmtray', false);
+        this._settings = settings || null;
 
         this._destroyed = false;
         this._polling = false;
@@ -47,13 +51,14 @@ class YtmIndicator extends PanelMenu.Button {
         this._launchGuardUntil = 0;
         this._scrollAccum = 0;
 
-        const box = new St.BoxLayout({
+        this._box = new St.BoxLayout({
             style_class: 'panel-status-indicators-box',
             y_align: Clutter.ActorAlign.CENTER,
         });
+        const box = this._box;
         this._icon = new St.Icon({
             icon_name: 'media-playback-start-symbolic',
-            icon_size: 18,
+            icon_size: this._int('icon-size', 18),
             y_align: Clutter.ActorAlign.CENTER,
             style_class: 'system-status-icon',
         });
@@ -69,6 +74,11 @@ class YtmIndicator extends PanelMenu.Button {
 
         this._buildMenu();
         this._bindEvents();
+        this._appIcon = null;
+        try {
+            this._appIcon = GioUnix.DesktopAppInfo.new(`${APP}.desktop`)?.get_icon() ?? null;
+        } catch (e) { /* sem .desktop: app-icon cai pro símbolo */ }
+        this.applySettings();
 
         // o app pode nascer depois da extensao (autostart/login)
         this._watcherId = Gio.bus_watch_name(
@@ -147,13 +157,77 @@ class YtmIndicator extends PanelMenu.Button {
             });
     }
 
+    // ---------- configurações ----------
+
+    _bool(key, def) {
+        try { return this._settings.get_boolean(key); } catch (e) { return def; }
+    }
+
+    _int(key, def) {
+        try { return this._settings.get_int(key); } catch (e) { return def; }
+    }
+
+    _str(key, def) {
+        try { return this._settings.get_string(key); } catch (e) { return def; }
+    }
+
+    _enum(key, values, def) {
+        try { return values[this._settings.get_enum(key)] ?? def; } catch (e) { return def; }
+    }
+
+    applySettings() {
+        if (!this._settings)
+            return;
+        this._icon.set_style(`margin-right: ${this._int('icon-spacing', 0)}px;`);
+        this._icon.icon_size = this._int('icon-size', 18);
+        const showNextPrev = this._bool('show-next-previous', true);
+        if (this._nextItem) this._nextItem.visible = showNextPrev;
+        if (this._prevItem) this._prevItem.visible = showNextPrev;
+        if (this._sepItem) this._sepItem.visible = showNextPrev;
+        if (this._quitItem) this._quitItem.visible = this._bool('show-quit-item', true);
+        this._render(this._props);
+    }
+
+    _placeEnabled() {
+        return this._bool('place-popup-below-indicator', true);
+    }
+
+    _doAction(action) {
+        switch (action) {
+        case 'open-popup':
+            if (this._placeEnabled()) {
+                this._hidePopupUntilPlaced();
+                this._activateApp();
+                this._placePopup();
+            } else {
+                this._activateApp();
+            }
+            return true;
+        case 'play-pause':
+            this._call('PlayPause');
+            return true;
+        case 'next-track':
+            this._call('Next');
+            return true;
+        case 'previous-track':
+            this._call('Previous');
+            return true;
+        case 'volume-up':
+            this._nudgeVolume(this._int('scroll-step', 5));
+            return true;
+        case 'volume-down':
+            this._nudgeVolume(-this._int('scroll-step', 5));
+            return true;
+        case 'nothing':
+            return true;
+        default:
+            return false;
+        }
+    }
+
     _buildMenu() {
         const open = new PopupMenu.PopupMenuItem('Abrir player');
-        open.connect('activate', () => {
-            this._hidePopupUntilPlaced();
-            this._activateApp();
-            this._placePopup();
-        });
+        open.connect('activate', () => this._doAction('open-popup'));
         this.menu.addMenuItem(open);
 
         this._toggleItem = new PopupMenu.PopupMenuItem('Tocar / pausar');
@@ -162,16 +236,20 @@ class YtmIndicator extends PanelMenu.Button {
 
         const next = new PopupMenu.PopupMenuItem('Próxima');
         next.connect('activate', () => this._call('Next'));
+        this._nextItem = next;
         this.menu.addMenuItem(next);
 
         const prev = new PopupMenu.PopupMenuItem('Anterior');
         prev.connect('activate', () => this._call('Previous'));
+        this._prevItem = prev;
         this.menu.addMenuItem(prev);
 
-        this.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
+        this._sepItem = new PopupMenu.PopupSeparatorMenuItem();
+        this.menu.addMenuItem(this._sepItem);
 
         const quit = new PopupMenu.PopupMenuItem('Sair do ytmtray');
         quit.connect('activate', () => this._quitApp());
+        this._quitItem = quit;
         this.menu.addMenuItem(quit);
     }
 
@@ -181,36 +259,36 @@ class YtmIndicator extends PanelMenu.Button {
             if (type === Clutter.EventType.BUTTON_PRESS) {
                 const button = event.get_button();
                 if (button === Clutter.BUTTON_PRIMARY) {
-                    this._hidePopupUntilPlaced();
-                    this._activateApp();
-                    this._placePopup();
-                    return Clutter.EVENT_STOP;
+                    const action = this._enum('left-click-action', CLICK_ACTIONS, 'open-popup');
+                    return this._doAction(action) ? Clutter.EVENT_STOP : Clutter.EVENT_PROPAGATE;
                 }
                 if (button === Clutter.BUTTON_MIDDLE) {
-                    this._call('PlayPause');
-                    return Clutter.EVENT_STOP;
+                    const action = this._enum('middle-click-action', CLICK_ACTIONS, 'play-pause');
+                    return this._doAction(action) ? Clutter.EVENT_STOP : Clutter.EVENT_PROPAGATE;
                 }
                 return Clutter.EVENT_PROPAGATE;  // botão direito abre o menu
             }
             if (type === Clutter.EventType.SCROLL) {
                 const dir = event.get_scroll_direction();
-                let delta = 0;
+                let sign = 0;
                 if (dir === Clutter.ScrollDirection.UP) {
-                    delta = 5;
+                    sign = 1;
                 } else if (dir === Clutter.ScrollDirection.DOWN) {
-                    delta = -5;
+                    sign = -1;
                 } else if (dir === Clutter.ScrollDirection.SMOOTH) {
                     // Wayland entrega scroll suave; acumula até um "dente"
                     const [, dy] = event.get_scroll_delta();
                     this._scrollAccum += dy;
                     if (Math.abs(this._scrollAccum) < 1.0)
                         return Clutter.EVENT_STOP;
-                    delta = this._scrollAccum < 0 ? 5 : -5;
+                    sign = this._scrollAccum < 0 ? 1 : -1;
                     this._scrollAccum = 0;
                 }
-                if (delta)
-                    this._nudgeVolume(delta);
-                return Clutter.EVENT_STOP;
+                if (!sign)
+                    return Clutter.EVENT_STOP;
+                const action = this._enum(sign > 0 ? 'scroll-up-action' : 'scroll-down-action',
+                    CLICK_ACTIONS, sign > 0 ? 'volume-up' : 'volume-down');
+                return this._doAction(action) ? Clutter.EVENT_STOP : Clutter.EVENT_PROPAGATE;
             }
             return Clutter.EVENT_PROPAGATE;
         });
@@ -329,6 +407,8 @@ class YtmIndicator extends PanelMenu.Button {
     }
 
     _showOsd(level) {
+        if (!this._bool('show-osd', true))
+            return;
         // mesmo OSD do GNOME que o MediaLine usa
         const name = level === 0 ? 'audio-volume-muted-symbolic'
             : level < 0.34 ? 'audio-volume-low-symbolic'
@@ -412,6 +492,8 @@ class YtmIndicator extends PanelMenu.Button {
     }
 
     _prepareAndPlace(win) {
+        if (!this._placeEnabled())
+            return;
         const actor = win?.get_compositor_private();
         if (actor)
             actor.opacity = 0;
@@ -506,25 +588,54 @@ class YtmIndicator extends PanelMenu.Button {
         const meta = props['Metadata'] ?? {};
         const title = meta['xesam:title'] ?? '';
         const artist = (meta['xesam:artist'] ?? [])[0] ?? '';
+        const album = meta['xesam:album'] ?? '';
         const artUrl = meta['mpris:artUrl'] ?? '';
         const hasTrack = status !== 'Stopped' && !!title && title !== 'ytmtray';
 
-        this._setArt(hasTrack ? artUrl : '');
+        const parts = [];
+        if (this._bool('show-title', true) && title)
+            parts.push(title);
+        if (this._bool('show-artist', true) && artist)
+            parts.push(artist);
+        if (this._bool('show-album', false) && album)
+            parts.push(album);
+        let text = hasTrack ? parts.join(this._str('separator', ' · ')) : '';
+        const maxLen = this._int('max-title-length', 60);
+        if (maxLen > 0 && text.length > maxLen)
+            text = `${text.slice(0, maxLen - 1)}…`;
+        this._label.text = text;
+        this._label.visible = hasTrack && !!text;
+        this.visible = hasTrack || !this._bool('hide-when-idle', false);
 
-        this._label.text = hasTrack
-            ? (artist ? `${title} · ${artist}` : title)
-            : '';
-        if (this._label.text.length > MAX_TITLE)
-            this._label.text = `${this._label.text.slice(0, MAX_TITLE - 1)}…`;
-        this._label.visible = hasTrack;
-
-        if (!this._hasArt) {
+        const iconType = this._enum('icon-type', ICON_TYPES, 'album-art');
+        this._icon.visible = iconType !== 'none';
+        if (iconType === 'album-art') {
+            this._setArt(hasTrack ? artUrl : '');
+            if (!this._hasArt) {
+                this._icon.set_gicon(null);
+                this._icon.icon_name = status === 'Playing'
+                    ? 'media-playback-pause-symbolic'
+                    : 'media-playback-start-symbolic';
+            }
+        } else if (iconType === 'app-icon') {
+            if (this._appIcon)
+                this._icon.set_gicon(this._appIcon);
+            else
+                this._icon.icon_name = 'media-playback-start-symbolic';
+        } else if (iconType === 'playing-status') {
+            this._icon.set_gicon(null);
             this._icon.icon_name = status === 'Playing'
                 ? 'media-playback-pause-symbolic'
                 : 'media-playback-start-symbolic';
         }
-        this._toggleItem.label.text = status === 'Playing' ? 'Pausar' : 'Tocar';
+        if (iconType !== 'album-art') {
+            // volta pra capa reaplica mesmo com a mesma URL
+            this._artUrl = null;
+            this._hasArt = false;
+        }
 
+        if (this._toggleItem)
+            this._toggleItem.label.text = status === 'Playing' ? 'Pausar' : 'Tocar';
     }
 
     _setArt(url) {
@@ -585,13 +696,30 @@ class YtmIndicator extends PanelMenu.Button {
 
 export default class YtmTrayExtension extends Extension {
     enable() {
+        this._settings = this.getSettings();
+        this._addIndicator();
+        this._settingsChangedId = this._settings.connect('changed', (_s, key) => {
+            if (key === 'panel-position' || key === 'panel-index' || key === '') {
+                this._addIndicator();
+            } else {
+                this._indicator?.applySettings();
+            }
+        });
+    }
+
+    _addIndicator() {
         this._indicator?.destroy();
-        this._indicator = new YtmIndicator();
-        // mesmo lugar do MediaLine: caixa da esquerda, depois do app menu
-        Main.panel.addToStatusArea(this.uuid, this._indicator, 1, 'left');
+        this._indicator = new YtmIndicator(this._settings);
+        const pos = PANEL_POSITIONS[this._settings.get_enum('panel-position')] ?? 'left';
+        const idx = this._settings.get_int('panel-index');
+        Main.panel.addToStatusArea(this.uuid, this._indicator, idx, pos);
     }
 
     disable() {
+        if (this._settings && this._settingsChangedId) {
+            this._settings.disconnect(this._settingsChangedId);
+            this._settingsChangedId = 0;
+        }
         this._indicator?.destroy();
         this._indicator = null;
     }

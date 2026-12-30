@@ -10,3 +10,4 @@ headers*.txt
 
 *.log
 .archify/
+gnome-extension/ytmtray@yan/schemas/gschemas.compiled
