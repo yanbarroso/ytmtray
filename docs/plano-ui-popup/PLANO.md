@@ -1,6 +1,6 @@
 # Plano: popup expandido do ytmtray e os dois bugs da extensão
 
-> **Situação em 2026-12-30:** Partes 1 e 2 (bugs) aplicadas, exceto o item 2.1. Parte 3 (cabeçalho do player) aplicada; resultado em `etapa-3-cabecalho.png`. Pendentes: 2.1 e Parte 4 (abas).
+> **Situação em 2026-12-30:** Partes 1, 2 e 3 aplicadas (resultado do cabeçalho em `etapa-3-cabecalho.png`). Etapa 4 aplicada: itens 2.1, 4.1 e 4.2 (resultado em `etapa-4-fila-e-cores.png`). Etapa 5 aplicada: itens 4.3 a 4.7 (resultado em `etapa-5-abas.png`). Etapa 6 aplicada: item 4.8 e comparativo com as capturas originais (`comparativo-1.png` a `comparativo-3.png`). Plano concluído; resta só a seção "Para depois".
 
 Base: branch `feat/compact-player-ui`, 2026-12-30. Localize pelo nome do símbolo se as linhas mudarem.
 Há mudanças não commitadas no repositório. Preserve-as: nada de `checkout`, `restore` ou `stash`. Não faça commit sem pedido.
@@ -131,6 +131,7 @@ O laranja sólido hoje marca aba, filtro e foco ao mesmo tempo. Reserve-o para o
 - No hover, a duração dá lugar a um único botão de remover. Use um `Gtk.Stack` de largura fixa, para o título não mudar de tamanho.
 - Arrastar continua. Mostre a linha de destino durante o arraste.
 - Limpar: agir na hora e mostrar um aviso com `Desfazer`, restaurando fila e índice. Confira antes se o backend consegue restaurar sem reiniciar a faixa. Se não conseguir, peça confirmação.
+  Conferido: `clear_queue()` descarrega a faixa no mpv, e restaurar reiniciaria a música. Ficou a confirmação.
 
 ### 4.3 Buscar
 
