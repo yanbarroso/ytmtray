@@ -225,16 +225,14 @@ class Popup(Gtk.Window):
             return
         if data.get("last_tab") in TABS:
             self._last_tab = data["last_tab"]
-        self.backend.set_repeat(data.get("repeat", "off"))
-        self.backend.set_shuffle(bool(data.get("shuffle")))
+        # repetir/aleatório são do daemon: restaurá-los aqui apagava o que o
+        # usuário tinha escolhido no menu compacto
 
     def _save_state(self):
         try:
             write_json_atomic(self._state_file, {
                 "expanded": self._expanded,
                 "last_tab": self._last_tab,
-                "repeat": self.backend.repeat,
-                "shuffle": self.backend.shuffle,
             })
         except Exception as exc:
             print(f"ytmtray: state: {type(exc).__name__}: {exc}", file=sys.stderr)

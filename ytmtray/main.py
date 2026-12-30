@@ -193,9 +193,13 @@ def _schedule_snapshot(backend):
 
 def _daemon_main():
     from . import mpris
-    from .backend import Backend
+    from .backend import CONFIG_DIR, Backend
 
     backend = Backend()
+    backend.restore_player_state(
+        os.path.join(CONFIG_DIR, "player-state.json"),
+        legacy=os.path.join(CONFIG_DIR, "state.json"),
+    )
     loop = GLib.MainLoop()
 
     def quit_fn():
