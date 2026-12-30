@@ -134,7 +134,8 @@ class AdapterTest(unittest.TestCase):
 
         def roda():
             loop = GLib.MainLoop()
-            GLib.timeout_add(10, lambda: (loop.quit(), False)[-1])
+            # prioridade menor que a dos comandos: só encerra depois deles
+            GLib.idle_add(loop.quit, priority=GLib.PRIORITY_LOW)
             loop.run()
 
         self.assertFalse(adapter.get_shuffle())

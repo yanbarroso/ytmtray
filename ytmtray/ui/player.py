@@ -290,6 +290,8 @@ class PlayerBar(Gtk.Box):
             self._sync = True
             self.shuffle_btn.set_active(b.shuffle)
             self._sync = False
+        if b.repeat != self._repeat_shown:
+            self._apply_repeat()
         if track and track.video_id != self._like_pending:
             liked = b.is_liked(track.video_id)
             if liked != self.like_btn.get_active():
@@ -323,6 +325,7 @@ class PlayerBar(Gtk.Box):
 
     def _apply_repeat(self):
         mode = self.backend.repeat
+        self._repeat_shown = mode
         one = mode == "one"
         self.repeat_btn.set_icon_name(
             "media-playlist-repeat-song-symbolic" if one

@@ -13,7 +13,8 @@ com login verificado. Conteúdo de cada aba é construído só na primeira
 abertura; altura limitada a 70% da tela com rolagem interna.
 
 Atalhos: **Ctrl+F** expande e foca a busca; **Esc** recolhe e, se já recolhido,
-fecha. `expanded`, `last_tab`, `repeat` e `shuffle` ficam em `~/.config/ytmtray/state.json`. Ao tocar uma música da busca, o app monta a fila com as sugestões
+fecha. `expanded` e `last_tab` ficam em `~/.config/ytmtray/state.json`; `repeat` e `shuffle`
+são do daemon e ficam em `player-state.json`, na mesma pasta. Ao tocar uma música da busca, o app monta a fila com as sugestões
 do YouTube Music (a mesma rádio do site). MPRIS integrado (teclas de mídia e
 widget "Tocando agora" do GNOME), com `PropertiesChanged` para atualização
 instantânea do painel. O login é validado no início da sessão: se
