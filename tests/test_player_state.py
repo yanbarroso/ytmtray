@@ -67,6 +67,73 @@ class PlayerStateTest(unittest.TestCase):
         self.b.restore_player_state(self.path)
         self.assertEqual((self.b.repeat, self.b.shuffle), ("off", False))
 
+    # ---------- última música ----------
+
+    def _toca(self, backend, track):
+        """Simula o mpv tocando `track`, como o snapshot do daemon vê."""
+        backend._mpv = mock.Mock(idle_active=False, pause=False,
+                                 time_pos=30.0, duration=184.0)
+        backend.queue, backend.index = [track], 0
+        backend.update_snapshot()
+
+    def _reinicia(self):
+        novo = Backend()
+        novo.restore_player_state(self.path)
+        return novo
+
+    def test_ultima_musica_volta_pausada(self):
+        self.b.restore_player_state(self.path)
+        faixa = Track("v1", "Farol", "Lia", "Mar", 184, "", "UC1", "MP1")
+        self._toca(self.b, faixa)
+        novo = self._reinicia()
+        self.assertEqual((novo.queue, novo.index), ([faixa], 0))
+        self.assertEqual((novo.playing, novo.paused), (False, True))
+        # o MPRIS sobe depois e já encontra a faixa
+        self.assertEqual(novo.snapshot["title"], "Farol")
+        self.assertIsNone(novo._mpv)
+
+    def test_play_toca_a_musica_restaurada(self):
+        self._grava(self.path, {"track": {"video_id": "v1", "title": "Farol"}})
+        novo = self._reinicia()
+        novo._play_index = mock.Mock()
+        novo.toggle()
+        novo._play_index.assert_called_once_with(0)
+
+    def test_limpar_a_fila_ou_mudar_modo_nao_apaga_a_ultima(self):
+        self.b.restore_player_state(self.path)
+        self._toca(self.b, Track("v1", "Farol"))
+        self.b.clear_queue()
+        self.b.update_snapshot()
+        self.b.set_repeat("all")
+        self.assertEqual(self._reinicia().current.video_id, "v1")
+
+    def test_so_grava_quando_a_musica_muda(self):
+        self.b.restore_player_state(self.path)
+        with mock.patch("ytmtray.backend.write_json_atomic") as grava:
+            faixa = Track("v1", "v1")
+            self._toca(self.b, faixa)
+            self.b.update_snapshot()
+            self.assertEqual(grava.call_count, 1)
+            faixa.title = "Farol"  # link aberto: o título chega depois
+            self.b.update_snapshot()
+            self.assertEqual(grava.call_count, 2)
+            # carregando ou pausada: ainda não foi ouvida
+            self.b._mpv.pause = True
+            self.b.queue = [Track("v2", "Outra")]
+            self.b.update_snapshot()
+            self.assertEqual(grava.call_count, 2)
+
+    def test_faixa_salva_invalida_cai_no_vazio(self):
+        for track in (None, [], {}, {"video_id": "v"}, {"video_id": "", "title": "x"},
+                      {"video_id": 1, "title": "x"},
+                      {"video_id": "v", "title": "x", "duration": "3:04"}):
+            with self.subTest(track=track):
+                self._grava(self.path, {"repeat": "all", "track": track})
+                novo = self._reinicia()
+                self.assertIsNone(novo.current)
+                self.assertFalse(novo.paused)
+                self.assertEqual(novo.repeat, "all")
+
     def test_abrir_o_popup_preserva_repetir_e_aleatorio(self):
         if not Gtk.init_check():
             self.skipTest("sem display gráfico")

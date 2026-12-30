@@ -1,6 +1,6 @@
 # Plano: popup expandido do ytmtray e os dois bugs da extensão
 
-> **Situação em 2026-12-30:** Partes 1, 2 e 3 aplicadas (resultado do cabeçalho em `etapa-3-cabecalho.png`). Etapa 4 aplicada: itens 2.1, 4.1 e 4.2 (resultado em `etapa-4-fila-e-cores.png`). Etapa 5 aplicada: itens 4.3 a 4.7 (resultado em `etapa-5-abas.png`). Etapa 6 aplicada: item 4.8 e comparativo com as capturas originais (`comparativo-1.png` a `comparativo-3.png`). Plano concluído; resta só a seção "Para depois".
+> **Situação em 2026-12-30:** Partes 1, 2 e 3 aplicadas (resultado do cabeçalho em `etapa-3-cabecalho.png`). Etapa 4 aplicada: itens 2.1, 4.1 e 4.2 (resultado em `etapa-4-fila-e-cores.png`). Etapa 5 aplicada: itens 4.3 a 4.7 (resultado em `etapa-5-abas.png`). Etapa 6 aplicada: item 4.8 e comparativo com as capturas originais (`comparativo-1.png` a `comparativo-3.png`). Plano concluído, inclusive "Lembrar a última música".
 
 Base: branch `feat/compact-player-ui`, 2026-12-30. Localize pelo nome do símbolo se as linhas mudarem.
 Há mudanças não commitadas no repositório. Preserve-as: nada de `checkout`, `restore` ou `stash`. Não faça commit sem pedido.
@@ -173,15 +173,13 @@ Use `Adw.ToastOverlay` em volta do conteúdo, com `show_message(texto)` e `show_
 - Foco visível em linhas, abas e botões.
 - Ações escondidas precisam aparecer também com foco do teclado.
 
-## Para depois: lembrar a última música
+## Lembrar a última música
 
-Pedido em 2026-12-30. Não implementado e fora das etapas abaixo.
+Pedido e aplicado em 2026-12-30.
 
-- Salvar a última música ouvida e restaurá-la quando o daemon iniciar, inclusive após reiniciar o computador.
-- O estado sem música ("Nada tocando") vira só fallback: primeira execução, arquivo ausente ou inválido.
-- Onde: `backend.py::restore_player_state()` e `player-state.json`, que já guardam repetir e aleatório no daemon.
-- Sugestão: restaurar pausada, sem tocar sozinha, e resolver o stream só no play.
-- A decidir: salvar também a posição na faixa e a fila inteira, ou só a música.
+- O daemon grava em `player-state.json` a faixa que está tocando e a restaura ao iniciar, pausada e no início. O stream só é resolvido no play.
+- "Nada tocando" vira fallback: primeira execução, arquivo ausente ou inválido. Limpar a fila não apaga a última música.
+- Fora deste escopo: a posição na faixa e o resto da fila.
 
 ## Ordem de execução
 
