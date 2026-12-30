@@ -9,7 +9,7 @@ import sys
 from gi.repository import Gio, GLib, Gtk
 
 from ..storage import DiskCoverCache
-from .common import _norm
+from .common import _norm, _plural
 from .playlist_detail import PlaylistDetail
 from .widgets import (
     CollectionRow,
@@ -298,7 +298,7 @@ class PlaylistsTab(Gtk.Box):
 
     def _playlist_row(self, item):
         pid = item.get("id", "")
-        subtitle = f"{item['count']} músicas" if item.get("count") else ""
+        subtitle = _plural(item["count"], "música") if item.get("count") else ""
         card = CollectionRow(
             item.get("title", "?"),
             subtitle=subtitle,

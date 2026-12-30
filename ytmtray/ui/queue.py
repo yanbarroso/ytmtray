@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from gi.repository import Gdk, GObject, Gtk
 
+from .common import _plural
 from .widgets import (
     clear_listbox,
     make_listbox,
@@ -55,6 +56,8 @@ class QueueTab(Gtk.Box):
         clear.add_css_class("caption")
         clear.connect("clicked", lambda *_: self.backend.clear_queue())
         top.append(clear)
+        self._top = top
+        top.set_visible(False)
         self.append(top)
 
         self.queue_list = make_listbox()
@@ -62,7 +65,8 @@ class QueueTab(Gtk.Box):
         target.connect("drop", self._on_queue_drop)
         self.queue_list.add_controller(target)
 
-        self.append(make_scrolled(self.queue_list))
+        self._scroll = make_scrolled(self.queue_list)
+        self.append(self._scroll)
 
     def _make_draggable(self, row, index):
         src = Gtk.DragSource.new()
@@ -129,7 +133,8 @@ class QueueTab(Gtk.Box):
         h, rem = divmod(int(total), 3600)
         m, s = divmod(rem, 60)
         dur = f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
-        self.queue_footer.set_text(f"{n} faixas · {dur}")
+        self.queue_footer.set_text(f"{_plural(n, 'faixa')} · {dur}")
+        self._top.set_visible(True)
 
     def refresh(self):
         """Re-renderiza a lista na ordem real da fila."""
@@ -170,17 +175,39 @@ class QueueTab(Gtk.Box):
         if not queue:
             if hasattr(self, "queue_footer"):
                 self.queue_footer.set_text("Fila vazia")
+            self._top.set_visible(False)
             show_empty(self.queue_list, "Fila vazia")
             return
         for i, track in enumerate(queue):
             self._rows.append(self._add_row(i, track, current, n))
         self._footer(n)
 
+    def scroll_to_current(self):
+        """Centraliza a faixa atual ao mostrar a aba (nunca durante o uso)."""
+        tentativas = 0
+
+        def aplica(_widget, _clock):
+            nonlocal tentativas
+            tentativas += 1
+            if not 0 <= self._current < len(self._rows):
+                return False
+            ok, rect = self._rows[self._current].compute_bounds(self.queue_list)
+            adj = self._scroll.get_vadjustment()
+            # linhas novas só têm posição depois do layout
+            if not ok or rect.size.height <= 0 or adj.get_page_size() <= 0:
+                return tentativas < 20
+            centro = rect.origin.y + rect.size.height / 2
+            adj.set_value(centro - adj.get_page_size() / 2)
+            return False
+
+        self.add_tick_callback(aplica)
+
     def show_loading(self):
         """Spinner enquanto a fila nova chega (tocar algo)."""
         clear_listbox(self.queue_list)
         self._rows = []
         self._ids, self._meta, self._current = (), (), -1
+        self._top.set_visible(False)
         if hasattr(self, "queue_footer"):
             self.queue_footer.set_text("")
         show_loading(self.queue_list)

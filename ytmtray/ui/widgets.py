@@ -163,6 +163,7 @@ class TrackRow(Gtk.Box):
         menu_widget: Gtk.Widget | None = None,
         menu_builder=None,
         cover_size: int = 0,
+        clickable: bool = True,
     ):
         super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
         self.add_css_class("track-row")
@@ -244,7 +245,9 @@ class TrackRow(Gtk.Box):
             gesture.connect("pressed", self._on_secondary_click)
             self.add_controller(gesture)
 
-        _click(self, self._activate)
+        # na ListView quem ativa (clique e Enter) é a própria lista
+        if clickable:
+            _click(self, self._activate)
         self.set_track(track, playing=playing, on_play=on_play, actions=actions)
 
     def _activate(self):
@@ -329,6 +332,7 @@ class CollectionRow(Gtk.Box):
         on_shuffle=None,
     ):
         super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self._on_click = on_click
         self.add_css_class("collection-row")
         self.set_margin_top(6)
         self.set_margin_bottom(6)
@@ -367,7 +371,11 @@ class CollectionRow(Gtk.Box):
             self.append(shuf)
 
         if on_click is not None:
-            _click(self, on_click)
+            _click(self, self._activate)
+
+    def _activate(self):
+        if self._on_click is not None:
+            self._on_click()
 
 
 class DetailHeader(Gtk.Box):
@@ -428,11 +436,29 @@ class DetailHeader(Gtk.Box):
         return self._subtitle.get_text()
 
 
+def _row_activate(row):
+    """Enter na linha: o clique já é tratado pelo gesto do componente."""
+    activate = getattr(row.get_child(), "_activate", None)
+    if activate is not None:
+        activate()
+
+
+def refresh_playing(listbox: Gtk.Widget, video_id: str | None):
+    """Remarca a faixa atual nas linhas existentes, sem reconstruir a lista."""
+    row = listbox.get_first_child()
+    while row is not None:
+        child = row.get_first_child()
+        if isinstance(child, TrackRow) and child._track is not None:
+            child.set_playing(child._track.video_id == video_id)
+        row = row.get_next_sibling()
+
+
 def wrap_row(child: Gtk.Widget, css_class: str | None = None) -> Gtk.ListBoxRow:
     """Envolve qualquer componente num Gtk.ListBoxRow consistente."""
     row = Gtk.ListBoxRow()
     if css_class:
         row.add_css_class(css_class)
     row.set_child(child)
+    row.connect("activate", _row_activate)
     return row
 

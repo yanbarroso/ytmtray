@@ -97,5 +97,92 @@ class PlayerStateTest(unittest.TestCase):
         self.assertNotIn("a", self.b._retried)
 
 
+class PopupBugsTest(unittest.TestCase):
+    def setUp(self):
+        if not Gtk.init_check():
+            self.skipTest("sem display gráfico")
+        from ytmtray.ui import Popup
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.b = Backend()
+        self.b.check_auth = lambda _cb: None
+        self.b._play_index = lambda i: None
+        self.b.prefetch = lambda _t: None
+        self.tracks = [Track(f"v{i}", f"t{i}", duration=60) for i in range(4)]
+        self.popup = Popup(None, self.b, state_file=os.path.join(tmp.name, "s.json"))
+        self.search = self.popup.tab("search")
+        self.queue = self.popup.tab("queue")
+
+    def _textos(self, widget):
+        out = [widget.get_text()] if isinstance(widget, Gtk.Label) else []
+        child = widget.get_first_child()
+        while child is not None:
+            out += self._textos(child)
+            child = child.get_next_sibling()
+        return out
+
+    def _tocando(self, listbox):
+        row, out = listbox.get_first_child(), []
+        while row is not None:
+            if row.get_child()._title.has_css_class("playing-title"):
+                out.append(row.get_child()._track.video_id)
+            row = row.get_next_sibling()
+        return out
+
+    def test_busca_vazia_orienta_ao_abrir_e_ao_limpar(self):
+        self.assertEqual(self._textos(self.search.search_list), ["Digite para buscar"])
+        self.search._query = "x"
+        self.search._set_results(self.tracks)
+        self.search._on_search_changed(self.search.search_entry)
+        self.assertEqual(self._textos(self.search.search_list), ["Digite para buscar"])
+
+    def test_destaque_segue_a_faixa_atual_na_busca(self):
+        self.b.queue, self.b.index = list(self.tracks), 0
+        self.search._set_results(self.tracks)
+        self.assertEqual(self._tocando(self.search.search_list), ["v0"])
+        self.b.index = 2
+        self.b.emit("queue-changed")
+        self.assertEqual(self._tocando(self.search.search_list), ["v2"])
+
+    def test_enter_na_linha_toca_uma_vez(self):
+        self.b.play_radio = mock.Mock()
+        self.search._set_results(self.tracks)
+        self.search.search_list.get_row_at_index(1).emit("activate")
+        self.b.play_radio.assert_called_once_with(self.tracks[1])
+
+    def test_enter_na_colecao_abre(self):
+        self.search._filter = "artists"
+        self.search.open_detail = mock.Mock()
+        self.search._set_results([("Artista", "UC1", "")])
+        self.search.search_list.get_row_at_index(0).emit("activate")
+        self.search.open_detail.assert_called_once_with("artist", "UC1", "Artista")
+
+    def test_ativar_no_detalhe_toca_na_ordem_exibida(self):
+        detail = self.popup.tab("library").detail
+        self.b.set_queue = mock.Mock()
+        detail._view = self.tracks
+        detail.list_view.emit("activate", 2)
+        self.b.set_queue.assert_called_once_with(self.tracks, 2)
+
+    def test_cabecalho_da_fila_some_vazio_e_usa_singular(self):
+        self.queue.refresh()
+        self.assertFalse(self.queue._top.get_visible())
+        self.b.queue, self.b.index = self.tracks[:1], 0
+        self.queue.refresh()
+        self.assertTrue(self.queue._top.get_visible())
+        self.assertEqual(self.queue.queue_footer.get_text(), "1 faixa · 1:00")
+        self.b.queue, self.b.index = [], -1
+        self.queue.refresh()
+        self.assertFalse(self.queue._top.get_visible())
+
+    def test_textos_de_duracao_e_contagem(self):
+        from ytmtray.ui.common import _fmt, _plural
+
+        self.assertEqual([_fmt(59), _fmt(3599), _fmt(4500)], ["0:59", "59:59", "1:15:00"])
+        self.assertEqual([_plural(1, "música"), _plural("1", "música"), _plural(2, "faixa")],
+                         ["1 música", "1 música", "2 faixas"])
+
+
 if __name__ == "__main__":
     unittest.main()

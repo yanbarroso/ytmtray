@@ -8,8 +8,8 @@ from __future__ import annotations
 
 from gi.repository import Gio, GObject, Gtk
 
-from .common import _norm
-from .widgets import DetailHeader, TrackRow, make_scrolled
+from .common import _norm, _plural
+from .widgets import DetailHeader, TrackRow, make_scrolled, refresh_playing
 
 
 class _PlItem(GObject.Object):
@@ -122,6 +122,9 @@ class PlaylistDetail(Gtk.Box):
         factory.connect("setup", self._setup)
         factory.connect("bind", self._bind)
         detail_list.set_factory(factory)
+        detail_list.set_single_click_activate(True)
+        detail_list.connect("activate", self._on_activate)
+        self.list_view = detail_list
         scroll = make_scrolled(detail_list)
         scroll.get_vadjustment().connect("value-changed", self._on_scroll)
         self.scroll = scroll
@@ -167,7 +170,8 @@ class PlaylistDetail(Gtk.Box):
 
     def _setup(self, _factory, item):
         # linha criada uma vez; o bind só troca os textos (ListView recicla)
-        item.set_child(TrackRow(menu_builder=self._menu_builder))
+        item.set_child(TrackRow(
+            menu_builder=self._menu_builder, clickable=False))
 
     def _bind(self, _factory, item):
         data = item.get_item()
@@ -176,13 +180,20 @@ class PlaylistDetail(Gtk.Box):
         item.get_child().set_track(
             data.track,
             playing=playing,
-            on_play=lambda idx=data.index: self._backend.set_queue(self._view, idx),
             actions=[(
                 "list-add-symbolic",
                 "Adicionar à fila",
                 lambda t=data.track: self._backend.enqueue(t),
             )],
         )
+
+    def _on_activate(self, _list, position):
+        """Clique ou Enter: toca a partir da linha, na ordem exibida."""
+        self._backend.set_queue(self._view, position)
+
+    def refresh_playing(self):
+        current = self._backend.current
+        refresh_playing(self.list_view, current.video_id if current else None)
 
     def _sort_changed(self):
         self._sort = _PL_SORTS[self.sort.get_selected()][0]
@@ -252,7 +263,7 @@ class PlaylistDetail(Gtk.Box):
                 f"{mostrados} de {n}" if mostrados else "Nada encontrado")
         else:
             # o total da API pode contar faixa indisponível (fica n de n+1)
-            self.header.set_subtitle(f"{n} músicas")
+            self.header.set_subtitle(_plural(n, "música"))
 
     def _fetch_page(self):
         item = self._detail

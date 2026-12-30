@@ -174,6 +174,7 @@ class PlayerBar(Gtk.Box):
         self.shuffle_btn.set_active(self.backend.shuffle)
         self._sync = False
         self._apply_repeat()
+
     def _on_track_secondary(self, gesture, _n, x, y):
         track = self.backend.current
         if track is None or self._on_track_menu is None:
