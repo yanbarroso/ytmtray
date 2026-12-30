@@ -63,6 +63,7 @@ export default class YtmTrayPreferences extends ExtensionPreferences {
         const actions = this._makeStringList([
             _('Abrir popup'), _('Tocar / pausar'), _('Próxima faixa'),
             _('Faixa anterior'), _('Aumentar volume'), _('Diminuir volume'), _('Nada'),
+            _('Abrir menu compacto'),
         ]);
         clickGroup.add(this._makeComboRow(settings, 'left-click-action',
             _('Clique esquerdo'), null, actions));

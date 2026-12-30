@@ -21,6 +21,7 @@
     <value value="4" nick="volume-up" />
     <value value="5" nick="volume-down" />
     <value value="6" nick="nothing" />
+    <value value="7" nick="open-menu" />
   </enum>
 
   <schema id="org.gnome.shell.extensions.ytmtray"
@@ -88,7 +89,7 @@
     </key>
 
     <key name="left-click-action" enum="org.gnome.shell.extensions.ytmtray.click-action">
-      <default>'open-popup'</default>
+      <default>'open-menu'</default>
       <summary>Ação do clique esquerdo</summary>
     </key>
 

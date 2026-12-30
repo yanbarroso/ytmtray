@@ -3,6 +3,7 @@
 
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
+import Pango from 'gi://Pango';
 import GioUnix from 'gi://GioUnix';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
@@ -25,7 +26,7 @@ const POPUP_GAP = 6;
 const PANEL_POSITIONS = ['left', 'center', 'right'];
 const ICON_TYPES = ['album-art', 'playing-status', 'app-icon', 'none'];
 const CLICK_ACTIONS = ['open-popup', 'play-pause', 'next-track', 'previous-track',
-    'volume-up', 'volume-down', 'nothing'];
+    'volume-up', 'volume-down', 'nothing', 'open-menu'];
 
 const YtmIndicator = GObject.registerClass(
 class YtmIndicator extends PanelMenu.Button {
@@ -51,6 +52,10 @@ class YtmIndicator extends PanelMenu.Button {
         this._settleTimer = 0;
         this._launchGuardUntil = 0;
         this._scrollAccum = 0;
+        this._menuArtUrl = null;
+        this._seekTimer = 0;
+        this._likedFor = null;
+        this._liked = false;
 
         this._box = new St.BoxLayout({
             style_class: 'panel-status-indicators-box',
@@ -195,6 +200,9 @@ class YtmIndicator extends PanelMenu.Button {
 
     _doAction(action) {
         switch (action) {
+        case 'open-menu':
+            this.menu.toggle();
+            return true;
         case 'open-popup':
             if (this._placeEnabled()) {
                 this._hidePopupUntilPlaced();
@@ -226,47 +234,334 @@ class YtmIndicator extends PanelMenu.Button {
         }
     }
 
-    _buildMenu() {
-        const open = new PopupMenu.PopupMenuItem('Abrir player');
-        open.connect('activate', () => this._doAction('open-popup'));
-        this.menu.addMenuItem(open);
+    _menuIconButton(iconName, cb, className = 'ytm-menu-btn', iconSize = 20) {
+        const icon = new St.Icon({icon_name: iconName, icon_size: iconSize});
+        const btn = new St.Button({style_class: className, child: icon});
+        btn.connect('clicked', cb);
+        return {btn, icon};
+    }
 
-        const cfg = new PopupMenu.PopupMenuItem('Configurações');
-        cfg.connect('activate', () => {
-            if (this._extension?.openPreferences)
-                this._extension.openPreferences();
-            else {
-                try {
-                    Gio.Subprocess.new(['gnome-extensions', 'prefs', 'ytmtray@yan'],
-                        Gio.SubprocessFlags.NONE);
-                } catch (e) {
-                    console.error(`[ytmtray-ext] prefs falhou: ${e.message}`);
+    _setToggle(btn, on) {
+        if (on)
+            btn.add_style_class_name('ytm-on');
+        else
+            btn.remove_style_class_name('ytm-on');
+    }
+
+    _setProp(name, variant) {
+        Gio.DBus.session.call(
+            PLAYER, PLAYER_PATH, 'org.freedesktop.DBus.Properties', 'Set',
+            new GLib.Variant('(ssv)', [PLAYER_IFACE, name, variant]), null,
+            Gio.DBusCallFlags.NONE, -1, null,
+            (_src, res) => {
+                try { Gio.DBus.session.call_finish(res); } catch (e) {
+                    console.error(`[ytmtray-ext] Set ${name} falhou: ${e.message}`);
                 }
+                this._poll();
+            });
+    }
+
+    // IPC do daemon só p/ curtir (MPRIS não expõe liked): 1 chamada = 1 conexão
+    _ipcCall(method, args, cb) {
+        const path = GLib.build_filenamev(
+            [GLib.get_user_runtime_dir(), 'ytmtray.sock']);
+        const client = new Gio.SocketClient({family: Gio.SocketFamily.UNIX});
+        client.connect_async(new Gio.UnixSocketAddress({path}), null, (src, res) => {
+            let conn = null;
+            try { conn = src.connect_finish(res); } catch (e) { return; }
+            const out = conn.get_output_stream();
+            const input = conn.get_input_stream();
+            let done = false;
+            const finish = (result, error) => {
+                if (done)
+                    return;
+                done = true;
+                try { conn.close(null); } catch (e) {}
+                cb(result, error);
+            };
+            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 5000, () => {
+                finish(null, 'timeout');
+                return GLib.SOURCE_REMOVE;
+            });
+            const payload = new TextEncoder().encode(
+                JSON.stringify({id: 1, method, args, kwargs: {}}) + '\n');
+            out.write_all_async(payload, GLib.PRIORITY_DEFAULT, null, (_o, r) => {
+                try { _o.write_all_finish(r); } catch (e) {
+                    finish(null, e.message);
+                    return;
+                }
+                const readOne = () => {
+                    input.read_line_async(GLib.PRIORITY_DEFAULT, null, (_i, rr) => {
+                        let line = null;
+                        try { [line] = _i.read_line_finish(rr); } catch (e) {
+                            finish(null, e.message);
+                            return;
+                        }
+                        if (!line) {
+                            finish(null, 'eof');
+                            return;
+                        }
+                        let msg = null;
+                        try {
+                            msg = JSON.parse(line instanceof Uint8Array
+                                ? new TextDecoder().decode(line) : String(line));
+                        } catch (e) {
+                            readOne();
+                            return;
+                        }
+                        if (!msg || msg.id !== 1) {
+                            readOne();
+                            return;
+                        }
+                        finish(msg.error ? null : msg.result, msg.error || null);
+                    });
+                };
+                readOne();
+            });
+        });
+    }
+
+    _applyLikeStyle() {
+        if (this._likeBtn)
+            this._setToggle(this._likeBtn, this._liked);
+    }
+
+    _toggleLike() {
+        const vid = this._likedFor;
+        if (!vid)
+            return;
+        const wanted = !this._liked;
+        this._liked = wanted;
+        this._applyLikeStyle();
+        this._ipcCall('set_like', [vid, wanted], (res, err) => {
+            if ((err || res === false) && this._likedFor === vid) {
+                this._liked = !wanted;
+                this._applyLikeStyle();
             }
         });
-        this.menu.addMenuItem(cfg);
+    }
 
-        this._toggleItem = new PopupMenu.PopupMenuItem('Tocar / pausar');
-        this._toggleItem.connect('activate', () => this._call('PlayPause'));
-        this.menu.addMenuItem(this._toggleItem);
+    _attachBarDrag(track, apply) {
+        let dragging = false;
+        const ratioOf = (actor, event) => {
+            const [ax] = actor.get_transformed_position();
+            const [ex] = event.get_coords();
+            const w = actor.get_width() || 1;
+            return Math.min(1, Math.max(0, (ex - ax) / w));
+        };
+        track.connect('button-press-event', (actor, event) => {
+            if (event.get_button() !== Clutter.BUTTON_PRIMARY)
+                return Clutter.EVENT_PROPAGATE;
+            dragging = true;
+            apply(ratioOf(actor, event), false);
+            return Clutter.EVENT_STOP;
+        });
+        track.connect('motion-event', (actor, event) => {
+            if (!dragging)
+                return Clutter.EVENT_PROPAGATE;
+            apply(ratioOf(actor, event), false);
+            return Clutter.EVENT_STOP;
+        });
+        track.connect('button-release-event', (actor, event) => {
+            if (!dragging)
+                return Clutter.EVENT_PROPAGATE;
+            dragging = false;
+            apply(ratioOf(actor, event), true);
+            return Clutter.EVENT_STOP;
+        });
+    }
 
-        const next = new PopupMenu.PopupMenuItem('Próxima');
-        next.connect('activate', () => this._call('Next'));
-        this._nextItem = next;
-        this.menu.addMenuItem(next);
+    _fmtUs(us) {
+        const sec = Math.max(0, Math.floor((us || 0) / 1e6));
+        const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+        const ss = String(s).padStart(2, '0');
+        return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
+    }
 
-        const prev = new PopupMenu.PopupMenuItem('Anterior');
-        prev.connect('activate', () => this._call('Previous'));
-        this._prevItem = prev;
-        this.menu.addMenuItem(prev);
+    _seekTo(ratio) {
+        const len = this._props.Metadata?.['mpris:length'] ?? 0;
+        const pos = this._props.Position ?? 0;
+        if (len <= 0)
+            return;
+        const offset = Math.round(ratio * len - pos);
+        Gio.DBus.session.call(
+            PLAYER, PLAYER_PATH, PLAYER_IFACE, 'Seek',
+            new GLib.Variant('(x)', [offset]), null,
+            Gio.DBusCallFlags.NONE, -1, null,
+            (_src, res) => {
+                try { Gio.DBus.session.call_finish(res); } catch (e) {
+                    console.error(`[ytmtray-ext] Seek falhou: ${e.message}`);
+                }
+                this._poll();
+            });
+    }
 
-        this._sepItem = new PopupMenu.PopupSeparatorMenuItem();
-        this.menu.addMenuItem(this._sepItem);
+    _setMenuCover(url) {
+        if (url === this._menuArtUrl)
+            return;
+        this._menuArtUrl = url;
+        let img = '';
+        if (url && url.startsWith('file://')) {
+            try {
+                const path = GLib.uri_unescape_string(url.substring(7), null)
+                    .replace(/"/g, '\\"');
+                if (Gio.File.new_for_path(path).query_exists(null))
+                    img = `background-image: url("${path}");`;
+            } catch (e) { img = ''; }
+        }
+        this._menuCoverBin.style =
+            `width: 64px; height: 64px; min-width: 64px; min-height: 64px; ` +
+            `border-radius: 8px; background-size: contain; ${img}`;
+        this._menuCoverIcon.visible = !img;
+    }
 
-        const quit = new PopupMenu.PopupMenuItem('Sair do ytmtray');
-        quit.connect('activate', () => this._quitApp());
-        this._quitItem = quit;
-        this.menu.addMenuItem(quit);
+    // Player compacto no menu do Shell, espelho do recolhido do app;
+    // o expandido continua sendo o popup do app (botão expandir).
+    _buildCompactSection() {
+        const section = new PopupMenu.PopupMenuSection();
+        const box = new St.BoxLayout({
+            vertical: true, style: 'width: 324px; margin: 4px 12px;',
+        });
+
+        const top = new St.BoxLayout({});
+        this._menuCoverIcon = new St.Icon({
+            icon_name: 'audio-x-generic-symbolic', icon_size: 28,
+            x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._menuCoverBin = new St.Bin({
+            child: this._menuCoverIcon, style: 'margin-right: 10px;',
+        });
+        top.add_child(this._menuCoverBin);
+        const texts = new St.BoxLayout({
+            vertical: true, x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._menuTitle = new St.Label({text: 'Nada tocando', style_class: 'ytm-menu-title'});
+        this._menuTitle.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        this._menuArtist = new St.Label({
+            text: 'Busque e toque', style_class: 'ytm-menu-artist',
+        });
+        this._menuArtist.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        texts.add_child(this._menuTitle);
+        texts.add_child(this._menuArtist);
+        top.add_child(texts);
+        const expand = this._menuIconButton('pan-down-symbolic', () => {
+            if (this.menu.isOpen)
+                this.menu.toggle();
+            this._doAction('open-popup');
+        }, 'ytm-flat-btn', 18);
+        expand.btn.set_style('margin-left: 8px;');
+        top.add_child(expand.btn);
+        box.add_child(top);
+
+        const times = new St.BoxLayout({style: 'margin-top: 10px;'});
+        this._menuTime = new St.Label({text: '0:00', style_class: 'ytm-time', x_expand: true});
+        this._menuDur = new St.Label({text: '0:00', style_class: 'ytm-time'});
+        times.add_child(this._menuTime);
+        times.add_child(this._menuDur);
+        box.add_child(times);
+
+        this._seekFill = new St.Bin({style_class: 'ytm-seek-fill', width: 0, height: 4});
+        this._seekTrack = new St.Bin({
+            style_class: 'ytm-seek-track', width: 300, height: 4, reactive: true,
+            child: this._seekFill, style: 'margin-top: 4px;',
+        });
+        let lastSeek = -1;
+        this._attachBarDrag(this._seekTrack, (ratio) => {
+            this._seekFill.set_width(Math.round(ratio * 300));
+            if (Math.abs(ratio - lastSeek) >= 0.01) {
+                lastSeek = ratio;
+                this._seekTo(ratio);
+            }
+        });
+        box.add_child(this._seekTrack);
+
+        const controls = new St.BoxLayout({
+            x_align: Clutter.ActorAlign.CENTER, style: 'margin-top: 10px;',
+        });
+        const shuffle = this._menuIconButton('media-playlist-shuffle-symbolic', () => {
+            this._setProp('Shuffle',
+                GLib.Variant.new_boolean(!(this._props.Shuffle ?? false)));
+        });
+        this._shuffleBtn = shuffle.btn;
+        const prev = this._menuIconButton('media-skip-backward-symbolic',
+            () => this._call('Previous'));
+        const play = this._menuIconButton('media-playback-start-symbolic',
+            () => this._call('PlayPause'), 'ytm-menu-btn ytm-play-btn', 24);
+        this._menuPlayIcon = play.icon;
+        const next = this._menuIconButton('media-skip-forward-symbolic',
+            () => this._call('Next'));
+        const repeat = this._menuIconButton('media-playlist-repeat-symbolic', () => {
+            const cur = this._props.LoopStatus ?? 'None';
+            const nxt = cur === 'None' ? 'Playlist' : cur === 'Playlist' ? 'Track' : 'None';
+            this._setProp('LoopStatus', GLib.Variant.new_string(nxt));
+        });
+        this._repeatBtn = repeat.btn;
+        this._repeatIcon = repeat.icon;
+        const like = this._menuIconButton('emblem-favorite-symbolic',
+            () => this._toggleLike());
+        this._likeBtn = like.btn;
+        for (const b of [prev, play, next, repeat, like])
+            b.btn.set_style('margin-left: 8px;');
+        controls.add_child(shuffle.btn);
+        controls.add_child(prev.btn);
+        controls.add_child(play.btn);
+        controls.add_child(next.btn);
+        controls.add_child(repeat.btn);
+        controls.add_child(like.btn);
+        box.add_child(controls);
+
+        const volRow = new St.BoxLayout({style: 'margin-top: 10px;'});
+        this._volIcon = new St.Icon({
+            icon_name: 'audio-volume-medium-symbolic', icon_size: 18,
+            y_align: Clutter.ActorAlign.CENTER,
+            style: 'color: rgba(255, 255, 255, 0.65);',
+        });
+        volRow.add_child(this._volIcon);
+        this._volFill = new St.Bin({style_class: 'ytm-seek-fill', width: 0, height: 4});
+        this._volTrack = new St.Bin({
+            style_class: 'ytm-seek-track', width: 214, height: 4, reactive: true,
+            child: this._volFill,
+            style: 'margin-left: 8px;',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._attachBarDrag(this._volTrack, (ratio, final) => {
+            this._volFill.set_width(Math.round(ratio * 214));
+            this._volLabel.text = `${Math.round(ratio * 100)}%`;
+            if (final)
+                this._applyVolume(ratio);
+        });
+        volRow.add_child(this._volTrack);
+        this._volLabel = new St.Label({text: '0%', style_class: 'ytm-vol-label'});
+        this._volLabel.set_style('margin-left: 8px;');
+        volRow.add_child(this._volLabel);
+        box.add_child(volRow);
+
+        section.actor.add_child(box);
+        this.menu.addMenuItem(section);
+
+        // com o menu aberto, posição só vem de poll (PropertiesChanged não traz)
+        this.menu.connect('open-state-changed', (_menu, open) => {
+            if (this._destroyed)
+                return;
+            if (open) {
+                this._poll();
+                if (!this._seekTimer) {
+                    this._seekTimer = GLib.timeout_add(
+                        GLib.PRIORITY_DEFAULT, 500, () => {
+                            this._poll();
+                            return GLib.SOURCE_CONTINUE;
+                        });
+                }
+            } else if (this._seekTimer) {
+                GLib.source_remove(this._seekTimer);
+                this._seekTimer = 0;
+            }
+        });
+    }
+
+    _buildMenu() {
+        this._buildCompactSection();
     }
 
     _bindEvents() {
@@ -576,23 +871,6 @@ class YtmIndicator extends PanelMenu.Button {
             actor.opacity = 255;
     }
 
-    _quitApp() {
-        if (this._destroyed)
-            return;
-        Gio.DBus.session.call(
-            PLAYER, PLAYER_PATH, 'org.mpris.MediaPlayer2', 'Quit', null,
-            null, Gio.DBusCallFlags.NONE, -1, null,
-            (_src, res) => {
-                if (this._destroyed)
-                    return;
-                try {
-                    Gio.DBus.session.call_finish(res);
-                } catch (e) {
-                    console.error(`[ytmtray-ext] Quit falhou: ${e.message}`);
-                }
-            });
-    }
-
     // ---------- render ----------
 
     _update() {
@@ -649,8 +927,51 @@ class YtmIndicator extends PanelMenu.Button {
             this._hasArt = false;
         }
 
-        if (this._toggleItem)
-            this._toggleItem.label.text = status === 'Playing' ? 'Pausar' : 'Tocar';
+        if (this._menuTitle) {
+            this._menuTitle.text = hasTrack ? (title || 'Nada tocando') : 'Nada tocando';
+            this._menuArtist.text = hasTrack ? (artist || album || '') : 'Busque e toque';
+            this._setMenuCover(hasTrack ? artUrl : '');
+            this._menuPlayIcon.icon_name = status === 'Playing'
+                ? 'media-playback-pause-symbolic' : 'media-playback-start-symbolic';
+            const len = meta['mpris:length'] ?? 0;
+            const pos = this._props.Position ?? 0;
+            this._menuTime.text = this._fmtUs(pos);
+            this._menuDur.text = this._fmtUs(len);
+            const ratio = len > 0 ? Math.min(1, Math.max(0, pos / len)) : 0;
+            this._seekFill.set_width(Math.round(ratio * 300));
+
+            this._setToggle(this._shuffleBtn, !!this._props.Shuffle);
+            const loop = this._props.LoopStatus ?? 'None';
+            this._repeatIcon.icon_name = loop === 'Track'
+                ? 'media-playlist-repeat-song-symbolic'
+                : 'media-playlist-repeat-symbolic';
+            this._setToggle(this._repeatBtn, loop !== 'None');
+
+            const vol = this._props.Volume ?? 0;
+            this._volFill.set_width(
+                Math.round(Math.min(1, Math.max(0, vol)) * 214));
+            this._volLabel.text = `${Math.round(vol * 100)}%`;
+            this._volIcon.icon_name = vol <= 0 ? 'audio-volume-muted-symbolic'
+                : vol < 0.34 ? 'audio-volume-low-symbolic'
+                : vol < 0.67 ? 'audio-volume-medium-symbolic'
+                : 'audio-volume-high-symbolic';
+
+            // curtir não existe no MPRIS: estado vem do IPC, só na troca de faixa
+            const vid = (meta['xesam:url'] ?? '').match(/[?&]v=([\w-]{11})/)?.[1] ?? null;
+            if (vid !== this._likedFor) {
+                this._likedFor = vid;
+                this._liked = false;
+                this._applyLikeStyle();
+                if (vid) {
+                    this._ipcCall('is_liked', [vid], (res, err) => {
+                        if (!err && this._likedFor === vid) {
+                            this._liked = !!res;
+                            this._applyLikeStyle();
+                        }
+                    });
+                }
+            }
+        }
     }
 
     _setArt(url) {
@@ -703,6 +1024,10 @@ class YtmIndicator extends PanelMenu.Button {
         if (this._settleTimer) {
             GLib.source_remove(this._settleTimer);
             this._settleTimer = 0;
+        }
+        if (this._seekTimer) {
+            GLib.source_remove(this._seekTimer);
+            this._seekTimer = 0;
         }
         this._polling = false;
         super.destroy();
