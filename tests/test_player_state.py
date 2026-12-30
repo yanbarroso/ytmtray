@@ -184,5 +184,86 @@ class PopupBugsTest(unittest.TestCase):
                          ["1 música", "1 música", "2 faixas"])
 
 
+class PlayerHeaderTest(unittest.TestCase):
+    """Cabeçalho do popup: controles sempre à mão e um só seek por gesto."""
+
+    def setUp(self):
+        if not Gtk.init_check():
+            self.skipTest("sem display gráfico")
+        from ytmtray.ui.player import PlayerBar
+
+        self.b = Backend()
+        self.b.seek = mock.Mock()
+        self.b.set_like = mock.Mock()
+        self.bar = PlayerBar(
+            self.b, on_open_tab=lambda *_: None, on_state_changed=lambda: None)
+        self.botoes = (self.bar.like_btn, self.bar.prev_btn,
+                       self.bar.play_btn, self.bar.next_btn)
+
+    def _evento(self, kind):
+        # como no GTK real: o argumento do sinal chega None
+        controlador = mock.Mock()
+        controlador.get_current_event().get_event_type.return_value = kind
+        self.bar._on_seek_event(controlador, None)
+
+    def _com_barra(self):
+        self.bar.progress.set_range(0, 200)
+        self.bar.progress.set_sensitive(True)
+
+    def test_controles_ligam_so_com_faixa(self):
+        self.bar._tick()
+        self.assertFalse(any(w.get_sensitive() for w in self.botoes))
+        self.assertFalse(self.bar.progress.get_sensitive())
+        self.b.queue, self.b.index = [Track("a", "A")], 0
+        self.bar._tick()
+        self.assertTrue(all(w.get_sensitive() for w in self.botoes))
+        self.assertTrue(all(w.is_ancestor(self.bar) for w in self.botoes))
+
+    def test_ficar_sem_faixa_limpa_o_curtir_sem_descurtir(self):
+        self.b.queue, self.b.index = [Track("a", "A")], 0
+        self.b.is_liked = lambda _v: True
+        self.bar._tick()
+        self.assertTrue(self.bar.like_btn.get_active())
+        self.b.queue, self.b.index = [], -1
+        self.bar._tick()
+        self.assertFalse(self.bar.like_btn.get_active())
+        self.b.set_like.assert_not_called()
+
+    def test_arraste_so_envia_ao_soltar(self):
+        from gi.repository import Gdk
+
+        self._com_barra()
+        self._evento(Gdk.EventType.BUTTON_PRESS)
+        for valor in (20, 80, 999):
+            self.bar._on_seek(self.bar.progress, None, valor)
+        _roda(350)
+        self.b.seek.assert_not_called()
+        self.assertEqual(self.bar.time_lbl.get_text(), "3:20")
+        self._evento(Gdk.EventType.BUTTON_RELEASE)
+        self.b.seek.assert_called_once_with(200.0)
+        # soltar de novo sem mexer não repete o seek
+        self._evento(Gdk.EventType.BUTTON_RELEASE)
+        self.b.seek.assert_called_once()
+
+    def test_teclado_agrupa_a_sequencia(self):
+        self._com_barra()
+        for valor in (10, 20, 30):
+            self.bar._on_seek(self.bar.progress, None, valor)
+        self.b.seek.assert_not_called()
+        _roda(400)
+        self.b.seek.assert_called_once_with(30)
+
+    def test_trocar_de_faixa_no_arraste_descarta_o_seek(self):
+        from gi.repository import Gdk
+
+        self._com_barra()
+        self._evento(Gdk.EventType.BUTTON_PRESS)
+        self.bar._on_seek(self.bar.progress, None, 50)
+        self.b.queue, self.b.index = [Track("b", "B")], 0
+        self.bar._tick()
+        self._evento(Gdk.EventType.BUTTON_RELEASE)
+        self.b.seek.assert_not_called()
+
+
 if __name__ == "__main__":
     unittest.main()

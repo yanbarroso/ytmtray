@@ -356,26 +356,17 @@ class UiWidgetsTest(unittest.TestCase):
         b = Backend()
         b.check_auth = lambda _cb: None
         popup = Popup(None, b)
-        # state.json do usuário pode abrir expandido: garante o estado recolhido
-        popup.set_expanded(False, animate=False)
         popup.player_bar.cover.set_bytes(png)
-
-        self.assertEqual(popup.player_bar.cover.measure(Gtk.Orientation.HORIZONTAL, -1).natural, 64)
-        self.assertEqual(popup.player_bar.cover.measure(Gtk.Orientation.VERTICAL, -1).natural, 64)
 
         popup.set_expanded(True, tab="search", animate=False)
         for tab in ("search", "queue", "library", "search"):
             popup._open_tab(tab)
             self.assertEqual(
-                popup.player_bar.cover.measure(Gtk.Orientation.HORIZONTAL, -1).natural, 40
+                popup.player_bar.cover.measure(Gtk.Orientation.HORIZONTAL, -1).natural, 48
             )
             self.assertEqual(
-                popup.player_bar.cover.measure(Gtk.Orientation.VERTICAL, -1).natural, 40
+                popup.player_bar.cover.measure(Gtk.Orientation.VERTICAL, -1).natural, 48
             )
-
-        popup.set_expanded(False, animate=False)
-        self.assertEqual(popup.player_bar.cover.measure(Gtk.Orientation.HORIZONTAL, -1).natural, 64)
-        self.assertEqual(popup.player_bar.cover.measure(Gtk.Orientation.VERTICAL, -1).natural, 64)
 
     def test_refresh_da_fila_nao_retem_geracoes_antigas(self):
         import gc
@@ -508,7 +499,6 @@ class PlayerErrorTest(unittest.TestCase):
         return PlayerBar(
             b,
             on_open_tab=lambda *_: None,
-            on_toggle_expand=lambda: None,
             on_state_changed=lambda: None,
         )
 
@@ -675,7 +665,6 @@ class SecondaryClickMenuTest(unittest.TestCase):
         bar = PlayerBar(
             b,
             on_open_tab=lambda *_: None,
-            on_toggle_expand=lambda: None,
             on_state_changed=lambda: None,
             on_track_menu=menu_body,
         )
@@ -698,7 +687,6 @@ class SecondaryClickMenuTest(unittest.TestCase):
         bar = PlayerBar(
             b,
             on_open_tab=lambda *_: None,
-            on_toggle_expand=lambda: None,
             on_state_changed=lambda: None,
             on_track_menu=lambda t, pop: seen.append(t),
         )
