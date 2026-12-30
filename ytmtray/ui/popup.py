@@ -67,6 +67,8 @@ class Popup(Gtk.Window):
         self._shown_mono = 0
         self._focus_id = 0
         self._load_state()
+        # app abre sempre expandido (abas); o compacto vive na extensão
+        self._expanded = True
 
         self._setup_layer()
         self.set_decorated(False)
@@ -121,10 +123,7 @@ class Popup(Gtk.Window):
         self.connect("map", lambda *_: self._apply_blur_shell())
         self._setup_keys()
 
-        backend.connect(
-            "queue-changed",
-            lambda *_: self.tab("queue").refresh() if self._tabs else None,
-        )
+        backend.connect("queue-changed", lambda *_: self._on_queue_changed())
         backend.connect("error", lambda _b, msg: self.player_bar.show_error(msg))
 
         # o timer do player segue a visibilidade: parado com o popup fechado
@@ -161,7 +160,6 @@ class Popup(Gtk.Window):
             self.stack.add_titled(widget, key, title)
             self._tabs[key] = widget
         self.stack.connect("notify::visible-child", lambda *_: self._on_tab_changed())
-        self._tabs["queue"].refresh()
 
     def _on_close_request(self, *_args):
         """X do overview / Quit do dock encerram o app; Esc e toggle só escondem."""
@@ -195,8 +193,10 @@ class Popup(Gtk.Window):
         self.player_bar = PlayerBar(
             self.backend,
             on_open_tab=self._open_tab,
-            on_toggle_expand=self.toggle_expanded,
+            on_toggle_expand=lambda: None,
             on_state_changed=self._save_state,
+            on_track_menu=lambda track, pop:
+                self.tab("search").track_menu_body(track, pop),
         )
         return self.player_bar
 
@@ -225,7 +225,6 @@ class Popup(Gtk.Window):
             return
         if data.get("last_tab") in TABS:
             self._last_tab = data["last_tab"]
-        self._expanded = bool(data.get("expanded"))
         self.backend.set_repeat(data.get("repeat", "off"))
         self.backend.set_shuffle(bool(data.get("shuffle")))
 
@@ -259,6 +258,11 @@ class Popup(Gtk.Window):
         tabs_h = max(220, expanded_h - self._card_chrome() - 6)
         self.tabs_box.set_size_request(-1, tabs_h)
 
+    def _on_queue_changed(self):
+        # fila oculta não reconstrói linhas: refresh acontece ao mostrar a aba
+        if self._tabs and self.stack.get_visible_child_name() == "queue":
+            self._tabs["queue"].refresh()
+
     def _on_tab_changed(self):
         name = self.stack.get_visible_child_name()
         if name not in TABS:
@@ -267,6 +271,9 @@ class Popup(Gtk.Window):
             self.tab("library").on_hidden()
         self._shown_tab = name
         self._last_tab = name
+        if name == "queue":
+            # idle: não atrasa o present() de quem abre já na aba Fila
+            GLib.idle_add(lambda: (self._tabs["queue"].refresh(), False)[1])
         if name == "library":
             self.tab("library").on_shown()
         self._style_tabs(name)
@@ -303,9 +310,6 @@ class Popup(Gtk.Window):
     def _focus_search(self):
         self.tab("search").focus_entry()
         return False
-
-    def toggle_expanded(self):
-        self.set_expanded(not self._expanded)
 
     def _open_tab(self, name):
         if self._expanded:
@@ -521,10 +525,7 @@ class Popup(Gtk.Window):
         from gi.repository import Gdk as _Gdk
 
         if keyval == _Gdk.KEY_Escape:
-            if self._expanded:
-                self.set_expanded(False)
-            else:
-                self.hide_popup()
+            self.hide_popup()
             return True
         if (state & _Gdk.ModifierType.CONTROL_MASK) and keyval in (
             _Gdk.KEY_f, _Gdk.KEY_F
@@ -558,6 +559,19 @@ class Popup(Gtk.Window):
         except Exception:
             return False
 
+    def _any_popover_visible(self):
+        """Popover aberto (menu ⋯) tira o is-active da janela: não é clique fora."""
+        stack = [self]
+        while stack:
+            w = stack.pop()
+            if isinstance(w, Gtk.Popover) and w.get_visible():
+                return True
+            child = w.get_first_child()
+            while child is not None:
+                stack.append(child)
+                child = child.get_next_sibling()
+        return False
+
     def _on_active_changed(self, *_):
         if self._is_focused():
             self._was_active = True
@@ -566,6 +580,8 @@ class Popup(Gtk.Window):
             return
         # graça pós-abertura: o compositor pode ativar/desativar no present
         if GLib.get_monotonic_time() - self._shown_mono < 300_000:
+            return
+        if self._any_popover_visible():
             return
         self.hide_popup()
 
@@ -577,6 +593,8 @@ class Popup(Gtk.Window):
             self._was_active = True
             return True
         if self._was_active and GLib.get_monotonic_time() - self._shown_mono >= 300_000:
+            if self._any_popover_visible():
+                return True
             self.hide_popup()
             return False
         return True

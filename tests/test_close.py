@@ -31,6 +31,7 @@ class CloseRequestTest(unittest.TestCase):
         fake = mock.Mock()
         fake.get_property.return_value = False
         fake._is_focused = lambda: Popup._is_focused(fake)
+        fake._any_popover_visible = lambda: False
         fake.get_visible.return_value = True
         fake._was_active = True
         fake._shown_mono = 0
@@ -69,11 +70,25 @@ class CloseRequestTest(unittest.TestCase):
         fake = mock.Mock()
         fake.get_property.return_value = False
         fake._is_focused = lambda: Popup._is_focused(fake)
+        fake._any_popover_visible = lambda: False
         fake.get_visible.return_value = True
         fake._was_active = True
         fake._shown_mono = 0
         self.assertFalse(Popup._focus_poll(fake))
         fake.hide_popup.assert_called_once_with()
+
+    def test_poll_com_popover_aberto_nao_esconde(self):
+        from ytmtray.ui.popup import Popup
+
+        fake = mock.Mock()
+        fake.get_property.return_value = False
+        fake._is_focused = lambda: Popup._is_focused(fake)
+        fake._any_popover_visible = lambda: True
+        fake.get_visible.return_value = True
+        fake._was_active = True
+        fake._shown_mono = 0
+        self.assertTrue(Popup._focus_poll(fake))
+        fake.hide_popup.assert_not_called()
 
     def test_poll_com_foco_marca_ativo_e_segue(self):
         from ytmtray.ui.popup import Popup

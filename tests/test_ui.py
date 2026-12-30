@@ -186,6 +186,7 @@ class UiWidgetsTest(unittest.TestCase):
         popup.tab("search")._results = [("Artista", "UC123", "http://x/capa.jpg")]
         popup.tab("search")._shown = 18
         popup.tab("search")._render_results()
+        _run_once(lambda done: GLib.timeout_add(200, lambda: (done(None), False)[-1]))
 
         row = popup.tab("search").search_list.get_first_child().get_child()
         self.assertIsNotNone(row.cover._pic.get_paintable())
@@ -228,6 +229,8 @@ class UiWidgetsTest(unittest.TestCase):
         popup.tab("search")._results = tracks
         popup.tab("search")._shown = 18
         popup.tab("search")._render_results()
+        # capa decodifica fora do caminho síncrono: roda o loop p/ aplicar
+        _run_once(lambda done: GLib.timeout_add(200, lambda: (done(None), False)[-1]))
 
         def capa_da_linha(row):
             out = []
@@ -257,6 +260,7 @@ class UiWidgetsTest(unittest.TestCase):
         b.index = 0
         popup.tab("queue")
         popup.tab("queue").refresh()
+        _run_once(lambda done: GLib.timeout_add(200, lambda: (done(None), False)[-1]))
         fila = popup.tab("queue").queue_list.get_first_child().get_child()
         capa_fila = capa_da_linha(fila)
         self.assertIsNotNone(capa_fila)
@@ -584,3 +588,145 @@ class PopupStateTest(unittest.TestCase):
             b.check_auth = lambda _cb: None
             popup = Popup(None, b, state_file=state)
             self.assertEqual(popup._last_tab, "search")
+
+    def _popup_tmp(self, data):
+        import json
+        import tempfile
+
+        from ytmtray.ui import Popup
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        state = os.path.join(tmp.name, "state.json")
+        with open(state, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        b = Backend()
+        b.check_auth = lambda _cb: None
+        return Popup(None, b, state_file=state)
+
+    def test_app_abre_sempre_expandido(self):
+        _gtk_or_skip(self)
+        popup = self._popup_tmp({"expanded": False, "last_tab": "queue"})
+        self.assertTrue(popup._expanded)
+        self.assertEqual(popup._last_tab, "queue")
+        popup._restore_state()
+        self.assertTrue(popup.revealer.get_reveal_child())
+
+    def test_esc_esconde_direto(self):
+        _gtk_or_skip(self)
+        from gi.repository import Gdk
+
+        popup = self._popup_tmp({"last_tab": "search"})
+        popup._on_hide = mock.Mock()
+        self.assertTrue(popup._on_key(None, Gdk.KEY_Escape, 0, 0))
+        popup._on_hide.assert_called_once_with()
+
+
+def _gtk_or_skip(case):
+    import gi
+
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gtk
+
+    if not Gtk.init_check():
+        case.skipTest("sem display gráfico")
+    return Gtk
+
+
+class SecondaryClickMenuTest(unittest.TestCase):
+    def test_botao_direito_na_linha_abre_menu_da_linha(self):
+        Gtk = _gtk_or_skip(self)
+        from ytmtray.ui.widgets import TrackRow
+
+        track = Track("v1", "Faixa", "Art")
+        row = TrackRow(track, menu_builder=lambda t, pop: Gtk.Box())
+        self.assertIsNotNone(row._pop)
+        pop = mock.Mock()
+        pop.get_parent.return_value = row
+        row._pop = pop
+        row._on_secondary_click(mock.Mock(), 1, 5, 5)
+        pop.popup.assert_called_once_with()
+
+    def test_botao_direito_sem_faixa_nao_abre_menu(self):
+        _gtk_or_skip(self)
+        from ytmtray.ui.widgets import TrackRow
+
+        row = TrackRow(menu_builder=lambda t, pop: None)
+        pop = mock.Mock()
+        row._pop = pop
+        row._on_secondary_click(mock.Mock(), 1, 0, 0)
+        pop.set_pointing_to.assert_not_called()
+        pop.popup.assert_not_called()
+
+    def test_botao_direito_no_player_abre_menu_da_faixa_atual(self):
+        _gtk_or_skip(self)
+        from ytmtray.ui.player import PlayerBar
+
+        track = Track("v1", "Tocando", "Art")
+        b = Backend()
+        b.queue = [track]
+        b.index = 0
+        seen = []
+
+        def menu_body(t, pop):
+            seen.append(t)
+            return mock.Mock()
+
+        bar = PlayerBar(
+            b,
+            on_open_tab=lambda *_: None,
+            on_toggle_expand=lambda: None,
+            on_state_changed=lambda: None,
+            on_track_menu=menu_body,
+        )
+        pop = mock.Mock()
+        pop.get_parent.return_value = bar
+        bar._track_pop = pop
+        gesture = mock.Mock()
+        gesture.get_widget.return_value = bar
+        bar._on_track_secondary(gesture, 1, 5, 5)
+        self.assertEqual(seen, [track])
+        pop.set_child.assert_called_once()
+        pop.popup.assert_called_once_with()
+
+    def test_botao_direito_no_player_sem_faixa_nao_abre(self):
+        _gtk_or_skip(self)
+        from ytmtray.ui.player import PlayerBar
+
+        b = Backend()
+        seen = []
+        bar = PlayerBar(
+            b,
+            on_open_tab=lambda *_: None,
+            on_toggle_expand=lambda: None,
+            on_state_changed=lambda: None,
+            on_track_menu=lambda t, pop: seen.append(t),
+        )
+        bar._track_pop = mock.Mock()
+        bar._on_track_secondary(mock.Mock(), 1, 0, 0)
+        self.assertEqual(seen, [])
+        bar._track_pop.popup.assert_not_called()
+
+
+class LazyQueueRefreshTest(unittest.TestCase):
+    def test_fila_so_constroi_ao_mostrar_a_aba(self):
+        _gtk_or_skip(self)
+        import tempfile
+
+        from ytmtray.ui import Popup
+
+        with tempfile.TemporaryDirectory() as d:
+            b = Backend()
+            b.check_auth = lambda _cb: None
+            b.queue = [Track(f"v{i}", f"F{i}", "Art") for i in range(3)]
+            b.index = 0
+            popup = Popup(None, b, state_file=os.path.join(d, "state.json"))
+            popup._ensure_tabs()
+            queue = popup._tabs["queue"]
+            # _ensure_tabs não paga mais o refresh da fila (caminho de abertura)
+            self.assertEqual(queue._rows, [])
+            popup.stack.set_visible_child_name("queue")
+            ctx = GLib.MainContext.default()
+            while ctx.pending():
+                ctx.iteration(False)
+            self.assertEqual(len(queue._rows), 3)
