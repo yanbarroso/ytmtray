@@ -437,14 +437,8 @@ class UiWidgetsTest(unittest.TestCase):
         qt.refresh()
         rows = list(qt._rows)
 
-        def tips(row):
-            box = row.get_child()._actions_box
-            out = []
-            c = box.get_first_child()
-            while c:
-                out.append(c.get_tooltip_text())
-                c = c.get_next_sibling()
-            return out
+        def acoes(i):
+            return [label for label, _fn in qt._menu_items(i)]
 
         def drag_index(row):
             from gi.repository import Gdk
@@ -463,23 +457,25 @@ class UiWidgetsTest(unittest.TestCase):
                 src.emit("prepare", 0.0, 0.0)
             return seen[0]
 
-        self.assertIn("Tocar a seguir", tips(rows[1]))
-        self.assertNotIn("Tocar a seguir", tips(rows[0]))
-        # só a faixa atual mudou: reutiliza as linhas e troca só as ações
+        self.assertIn("Tocar a seguir", acoes(2))
+        self.assertNotIn("Tocar a seguir", acoes(0))
+        self.assertNotIn("Tocar a seguir", acoes(1))
+        # só a faixa atual mudou: reutiliza as linhas
         b.index = 2
         qt.refresh()
         self.assertEqual(qt._rows, rows)
         self.assertTrue(rows[2].get_child()._title.has_css_class("playing-title"))
         self.assertFalse(rows[0].get_child()._title.has_css_class("playing-title"))
-        self.assertIn("Tocar a seguir", tips(rows[0]))
-        self.assertNotIn("Tocar a seguir", tips(rows[2]))
+        self.assertIn("Tocar a seguir", acoes(0))
+        self.assertNotIn("Tocar a seguir", acoes(2))
+        self.assertNotIn("Descer", acoes(2))
         # prefixo igual: anexa só o sufixo, com índice de drag correto
         b.queue = tracks + [Track("v3", "t3")]
         qt.refresh()
         self.assertEqual(qt._rows[:3], rows)
         self.assertEqual(len(qt._rows), 4)
         self.assertEqual(drag_index(qt._rows[3]), "3")
-        self.assertIn("Descer", tips(rows[2]))
+        self.assertIn("Descer", acoes(2))
 
 
 class PlayerErrorTest(unittest.TestCase):
@@ -499,7 +495,6 @@ class PlayerErrorTest(unittest.TestCase):
         return PlayerBar(
             b,
             on_open_tab=lambda *_: None,
-            on_state_changed=lambda: None,
         )
 
     def test_erro_amigavel_aparece_e_volta_ao_artista(self):
@@ -665,7 +660,6 @@ class SecondaryClickMenuTest(unittest.TestCase):
         bar = PlayerBar(
             b,
             on_open_tab=lambda *_: None,
-            on_state_changed=lambda: None,
             on_track_menu=menu_body,
         )
         pop = mock.Mock()
@@ -687,7 +681,6 @@ class SecondaryClickMenuTest(unittest.TestCase):
         bar = PlayerBar(
             b,
             on_open_tab=lambda *_: None,
-            on_state_changed=lambda: None,
             on_track_menu=lambda t, pop: seen.append(t),
         )
         bar._track_pop = mock.Mock()

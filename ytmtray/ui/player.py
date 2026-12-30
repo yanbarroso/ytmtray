@@ -27,17 +27,15 @@ def _friendly_error(msg: str) -> str:
 class PlayerBar(Gtk.Box):
     """Topo do popup: capa, título e controles; embaixo, o progresso.
 
-    Volume fica no menu compacto e no scroll do painel. Recebe o backend e
-    callbacks explícitos; todo o estado do player
+    Aleatório e repetir moram na Fila; o volume, no menu compacto e no scroll
+    do painel. Recebe o backend e callbacks explícitos; todo o estado do player
     mora aqui (ver R9).
     """
 
-    def __init__(self, backend, *, on_open_tab, on_state_changed,
-                 on_track_menu=None):
+    def __init__(self, backend, *, on_open_tab, on_track_menu=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.backend = backend
         self._on_open_tab = on_open_tab
-        self._on_state_changed = on_state_changed
         self._on_track_menu = on_track_menu
         self._track_pop = Gtk.Popover() if on_track_menu else None
         self._cover_for = None
@@ -139,22 +137,6 @@ class PlayerBar(Gtk.Box):
         seek.append(self.progress)
         seek.append(self.dur_lbl)
         self.append(seek)
-
-        # ainda sem lugar na janela: entram no cabeçalho da Fila (etapa 4 do
-        # plano em docs/plano-ui-popup); até lá, ficam no menu compacto
-        self.shuffle_btn = Gtk.ToggleButton()
-        self.shuffle_btn.set_icon_name("media-playlist-shuffle-symbolic")
-        self.shuffle_btn.set_tooltip_text("Aleatório")
-        self.shuffle_btn.add_css_class("toggle-accent")
-        self.shuffle_btn.connect("toggled", lambda b: self._on_shuffle(b))
-        self.repeat_btn = Gtk.Button.new_from_icon_name("media-playlist-repeat-symbolic")
-        self.repeat_btn.set_tooltip_text("Repetir: desligado")
-        self.repeat_btn.connect("clicked", lambda *_: self._on_repeat())
-
-        self._sync = True
-        self.shuffle_btn.set_active(self.backend.shuffle)
-        self._sync = False
-        self._apply_repeat()
 
     def _on_track_secondary(self, gesture, _n, x, y):
         track = self.backend.current
@@ -262,12 +244,6 @@ class PlayerBar(Gtk.Box):
         if self.play_btn.get_icon_name() != icon:
             self.play_btn.set_icon_name(icon)
             self.play_btn.set_tooltip_text("Pausar" if playing else "Tocar")
-        if self.shuffle_btn.get_active() != b.shuffle:
-            self._sync = True
-            self.shuffle_btn.set_active(b.shuffle)
-            self._sync = False
-        if b.repeat != self._repeat_shown:
-            self._apply_repeat()
         if track and track.video_id != self._like_pending:
             self._show_liked(b.is_liked(track.video_id))
         return True
@@ -278,32 +254,6 @@ class PlayerBar(Gtk.Box):
             self._sync = True
             self.like_btn.set_active(liked)
             self._sync = False
-
-    def _on_repeat(self):
-        self.backend.cycle_repeat()
-        self._apply_repeat()
-        self._on_state_changed()
-
-    def _apply_repeat(self):
-        mode = self.backend.repeat
-        self._repeat_shown = mode
-        one = mode == "one"
-        self.repeat_btn.set_icon_name(
-            "media-playlist-repeat-song-symbolic" if one
-            else "media-playlist-repeat-symbolic")
-        self.repeat_btn.set_tooltip_text(
-            {"off": "Repetir: desligado", "all": "Repetir: fila",
-             "one": "Repetir: esta faixa"}[mode])
-        if one or mode == "all":
-            self.repeat_btn.add_css_class("accent")
-        else:
-            self.repeat_btn.remove_css_class("accent")
-
-    def _on_shuffle(self, button):
-        if getattr(self, "_sync", False):
-            return
-        self.backend.set_shuffle(button.get_active())
-        self._on_state_changed()
 
     def _on_like(self, active):
         if getattr(self, "_sync", False):

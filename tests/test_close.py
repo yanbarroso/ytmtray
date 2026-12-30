@@ -31,7 +31,7 @@ class CloseRequestTest(unittest.TestCase):
         fake = mock.Mock()
         fake.get_property.return_value = False
         fake._is_focused = lambda: Popup._is_focused(fake)
-        fake._any_popover_visible = lambda: False
+        fake._keeps_open = lambda: False
         fake.get_visible.return_value = True
         fake._was_active = True
         fake._shown_mono = 0
@@ -70,7 +70,7 @@ class CloseRequestTest(unittest.TestCase):
         fake = mock.Mock()
         fake.get_property.return_value = False
         fake._is_focused = lambda: Popup._is_focused(fake)
-        fake._any_popover_visible = lambda: False
+        fake._keeps_open = lambda: False
         fake.get_visible.return_value = True
         fake._was_active = True
         fake._shown_mono = 0
@@ -83,7 +83,7 @@ class CloseRequestTest(unittest.TestCase):
         fake = mock.Mock()
         fake.get_property.return_value = False
         fake._is_focused = lambda: Popup._is_focused(fake)
-        fake._any_popover_visible = lambda: True
+        fake._keeps_open = lambda: True
         fake.get_visible.return_value = True
         fake._was_active = True
         fake._shown_mono = 0

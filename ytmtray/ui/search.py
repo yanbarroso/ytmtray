@@ -317,12 +317,18 @@ class SearchTab(Gtk.Box):
         btn.connect("clicked", lambda *_: cb())
         return btn
 
-    def _track_menu(self, track):
-        """Menu ⋯ construído só no primeiro clique: 100 linhas = 100 popovers vazios."""
+    def _track_menu(self, track, queue_items=None):
+        """Menu ⋯ construído só no primeiro clique: 100 linhas = 100 popovers vazios.
+
+        ``queue_items`` devolve as ações da linha na fila; elas dependem da
+        posição, então esse menu é refeito a cada abertura.
+        """
         pop = Gtk.Popover()
 
         def build(_pop):
-            if _pop.get_child() is None:
+            if queue_items is not None:
+                _pop.set_child(self.track_menu_body(track, _pop, queue_items()))
+            elif _pop.get_child() is None:
                 _pop.set_child(self.track_menu_body(track, _pop))
 
         pop.connect("show", build)
@@ -333,17 +339,20 @@ class SearchTab(Gtk.Box):
         btn.set_popover(pop)
         return btn
 
-    def track_menu_body(self, track, pop):
+    def track_menu_body(self, track, pop, queue_items=None):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         box.set_margin_top(4)
         box.set_margin_bottom(4)
 
-        box.append(self._menu_button(
-            "Tocar a seguir",
-            lambda: (self.backend.insert_next(track), pop.popdown())))
-        box.append(self._menu_button(
-            "Adicionar à fila",
-            lambda: (self.backend.enqueue(track), pop.popdown())))
+        if queue_items is None:
+            queue_items = [
+                ("Tocar a seguir", lambda: self.backend.insert_next(track)),
+                ("Adicionar à fila", lambda: self.backend.enqueue(track)),
+            ]
+        for label, action in queue_items:
+            # fecha antes: a ação pode refazer a lista e destruir esta linha
+            box.append(self._menu_button(
+                label, lambda fn=action: (pop.popdown(), fn())))
 
         library = self._library()
         if library.playlists:
@@ -398,11 +407,12 @@ class SearchTab(Gtk.Box):
         return box
 
     def song_widget(self, track, playing=False, on_play=None, actions=None,
-                     cover=False):
+                     cover=False, hover_action=None, queue_items=None):
         """Constrói o componente único TrackRow com ações padrão e menu ⋯.
 
         ``cover`` liga a capa (capa 40px com cache em disco) nas linhas de
-        música da busca, do detalhe de playlist e da fila.
+        música da busca, do detalhe de playlist e da fila. ``hover_action`` e
+        ``queue_items`` são da fila (ver QueueTab).
         """
         if actions is None:
             actions = [
@@ -417,7 +427,8 @@ class SearchTab(Gtk.Box):
             playing=playing,
             on_play=on_play or (lambda t=track: self.backend.play_radio(t)),
             actions=actions,
-            menu_widget=self._track_menu(track),
+            hover_action=hover_action,
+            menu_widget=self._track_menu(track, queue_items),
             cover_size=40 if cover else 0,
         )
         if cover and track.thumbnail:

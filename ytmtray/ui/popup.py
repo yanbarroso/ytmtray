@@ -108,7 +108,8 @@ class Popup(Gtk.Window):
         self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
         self.stack.set_vexpand(True)
         switcher.set_stack(self.stack)
-        switcher.set_halign(Gtk.Align.CENTER)
+        # três colunas iguais na largura toda
+        switcher.get_layout_manager().set_homogeneous(True)
         tabs.append(switcher)
         tabs.append(self.stack)
 
@@ -193,7 +194,6 @@ class Popup(Gtk.Window):
         self.player_bar = PlayerBar(
             self.backend,
             on_open_tab=self._open_tab,
-            on_state_changed=self._save_state,
             on_track_menu=lambda track, pop:
                 self.tab("search").track_menu_body(track, pop),
         )
@@ -561,8 +561,10 @@ class Popup(Gtk.Window):
         except Exception:
             return False
 
-    def _any_popover_visible(self):
-        """Popover aberto (menu ⋯) tira o is-active da janela: não é clique fora."""
+    def _keeps_open(self):
+        """Popover aberto ou arraste na fila tiram o foco: não é clique fora."""
+        if self._tabs and self._tabs["queue"].dragging:
+            return True
         stack = [self]
         while stack:
             w = stack.pop()
@@ -583,7 +585,7 @@ class Popup(Gtk.Window):
         # graça pós-abertura: o compositor pode ativar/desativar no present
         if GLib.get_monotonic_time() - self._shown_mono < 300_000:
             return
-        if self._any_popover_visible():
+        if self._keeps_open():
             return
         self.hide_popup()
 
@@ -595,7 +597,7 @@ class Popup(Gtk.Window):
             self._was_active = True
             return True
         if self._was_active and GLib.get_monotonic_time() - self._shown_mono >= 300_000:
-            if self._any_popover_visible():
+            if self._keeps_open():
                 return True
             self.hide_popup()
             return False
