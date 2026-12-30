@@ -85,6 +85,22 @@ searchentry entry:focus-within {
   outline: 0 solid transparent;
   box-shadow: inset 0 0 0 1px alpha(@accent_bg_color, 0.75);
 }
+/* foco do teclado: anel neutro, visível também sobre o laranja */
+button:focus-visible,
+row:focus:focus-visible {  /* :focus: só a linha, não quando o foco é um botão dela */
+  outline: 2px solid alpha(@theme_fg_color, 0.8);
+  outline-offset: -2px;
+}
+.play-btn:focus-visible {
+  outline-color: @accent_fg_color;
+  outline-offset: -4px;
+}
+/* na barra, o foco mostra o knob, que fora do hover fica escondido */
+scale:focus-visible slider {
+  opacity: 1;
+  outline: 2px solid alpha(@theme_fg_color, 0.8);
+  outline-offset: 0;
+}
 .now-title { font-weight: 700; }
 .play-btn {
   background-color: @accent_bg_color;
@@ -215,6 +231,11 @@ def _friendly_error(msg: str) -> str:
     if not msg or _TECH_ERROR.search(msg):
         return _ERROR_FALLBACK
     return msg
+
+
+def _a11y_label(widget, text: str):
+    """Nome lido pelo leitor de tela, para o que não tem texto nem dica."""
+    widget.update_property([Gtk.AccessibleProperty.LABEL], [text])
 
 
 def _plural(n, singular: str) -> str:

@@ -7,7 +7,7 @@ import os
 from gi.repository import GLib, Gtk, Pango
 
 from ..storage import DiskCoverCache
-from .common import _plural
+from .common import _a11y_label, _plural
 from .playlist_detail import PlaylistDetail
 from .widgets import (
     CollectionRow,
@@ -61,6 +61,7 @@ class SearchTab(Gtk.Box):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.search_entry = Gtk.SearchEntry()
         self.search_entry.set_hexpand(True)
+        _a11y_label(self.search_entry, "Buscar no YouTube Music")
         self.search_entry.set_placeholder_text("Música, artista, álbum ou playlist…")
         self.search_entry.connect("search-changed", self._on_search_changed)
         box.append(self.search_entry)
@@ -80,6 +81,7 @@ class SearchTab(Gtk.Box):
         box.append(strip)
 
         self.search_list = make_listbox()
+        _a11y_label(self.search_list, "Resultados")
         self.search_scroll = make_scrolled(self.search_list)
         adj = self.search_scroll.get_vadjustment()
         adj.connect("value-changed", self._on_search_scroll)
@@ -94,6 +96,7 @@ class SearchTab(Gtk.Box):
         )
         detail.append(self.detail_header)
         self.detail_list = make_listbox()
+        _a11y_label(self.detail_list, "Faixas")
         detail.append(make_scrolled(self.detail_list))
         self.search_detail_pages = Gtk.Stack()
         self.search_detail_pages.set_transition_type(Gtk.StackTransitionType.SLIDE_LEFT_RIGHT)
@@ -270,6 +273,7 @@ class SearchTab(Gtk.Box):
         self.search_detail_pages.set_visible_child_name("tracks")
         self.detail_header.set_title(title)
         self.detail_header.set_subtitle("")
+        self.detail_header.focus_back()
         self._detail_tracks = []
         show_loading(self.detail_list)
         cb = lambda res, t=token: self._show_detail(res, t)

@@ -9,7 +9,7 @@ import sys
 from gi.repository import Gio, GLib, Gtk
 
 from ..storage import DiskCoverCache
-from .common import _norm, _plural
+from .common import _a11y_label, _norm, _plural
 from .playlist_detail import PlaylistDetail
 from .widgets import (
     CollectionRow,
@@ -75,9 +75,11 @@ class PlaylistsTab(Gtk.Box):
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.pl_list_filter = Gtk.SearchEntry()
         self.pl_list_filter.set_placeholder_text("Filtrar playlists…")
+        _a11y_label(self.pl_list_filter, "Filtrar playlists")
         self.pl_list_filter.connect("search-changed", lambda *_: self._render_playlists())
         page.append(self.pl_list_filter)
         self.playlist_list = make_listbox()
+        _a11y_label(self.playlist_list, "Playlists")
         self.playlist_scroll = make_scrolled(self.playlist_list)
         self.playlist_scroll.get_vadjustment().connect(
             "value-changed", lambda *_: self._pl_prefetch_visible())

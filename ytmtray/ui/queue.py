@@ -4,11 +4,12 @@ from __future__ import annotations
 
 from gi.repository import Gdk, GLib, GObject, Gtk, Pango
 
-from .common import _plural
+from .common import _a11y_label, _plural
 from .widgets import (
     clear_listbox,
     make_listbox,
     make_scrolled,
+    name_row,
     show_empty,
     show_loading,
     wrap_row,
@@ -66,6 +67,7 @@ class QueueTab(Gtk.Box):
         self.append(top)
 
         self.queue_list = make_listbox()
+        _a11y_label(self.queue_list, "Fila")
         target = Gtk.DropTarget.new(GObject.TYPE_STRING, Gdk.DragAction.MOVE)
         target.connect("motion", self._on_drag_motion)
         target.connect("leave", lambda *_: self._mark_drop(None))
@@ -245,6 +247,7 @@ class QueueTab(Gtk.Box):
                 for i in {self._current, current}:
                     if 0 <= i < n:
                         self._rows[i].get_child().set_playing(i == current)
+                        name_row(self._rows[i])
                 self._current = current
             self._footer(n)
             return
@@ -254,6 +257,7 @@ class QueueTab(Gtk.Box):
             for i in {self._current, current}:
                 if 0 <= i < old_n:
                     self._rows[i].get_child().set_playing(i == current)
+                    name_row(self._rows[i])
             self._ids, self._meta, self._current = ids, meta, current
             self._footer(n)
             return
