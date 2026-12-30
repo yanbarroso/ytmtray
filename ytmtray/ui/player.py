@@ -7,7 +7,7 @@ import os
 from gi.repository import Gdk, GLib, Gtk, Pango
 
 from ..storage import DiskCoverCache
-from .common import _click, _fmt
+from .common import _a11y_label, _click, _fmt
 from .widgets import CoverImage
 
 
@@ -112,6 +112,7 @@ class PlayerBar(Gtk.Box):
         self.progress = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1, 1)
         self.progress.add_css_class("player-seek")
         self.progress.set_draw_value(False)
+        _a11y_label(self.progress, "Posição na faixa")
         self.progress.set_hexpand(True)
         self.progress.set_sensitive(False)
         self.progress.connect("change-value", self._on_seek)
@@ -223,6 +224,9 @@ class PlayerBar(Gtk.Box):
             self.progress.set_value(pos)
             self.time_lbl.set_text(_fmt(pos))
             self.dur_lbl.set_text(_fmt(b.duration))
+            self.progress.update_property(
+                [Gtk.AccessibleProperty.VALUE_TEXT],
+                [f"{_fmt(pos)} de {_fmt(b.duration)}"])
         playing = b.playing
         icon = "media-playback-pause-symbolic" if playing else "media-playback-start-symbolic"
         if self.play_btn.get_icon_name() != icon:

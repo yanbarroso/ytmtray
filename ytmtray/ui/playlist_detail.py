@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from gi.repository import Gio, GLib, GObject, Gtk
 
-from .common import _norm, _plural
+from .common import _a11y_label, _norm, _plural
 from .widgets import (
     DetailHeader,
     TrackRow,
@@ -96,6 +96,7 @@ class PlaylistDetail(Gtk.Box):
         self.track_filter = Gtk.SearchEntry()
         self.track_filter.set_placeholder_text("Filtrar faixas…")
         self.track_filter.set_hexpand(True)
+        _a11y_label(self.track_filter, "Filtrar faixas")
         self.track_filter.connect("search-changed", lambda *_: self._filter_changed())
         sort_row = Gtk.Box(spacing=6)
         sort_row.append(self.track_filter)
@@ -125,6 +126,7 @@ class PlaylistDetail(Gtk.Box):
         detail_list.set_single_click_activate(True)
         detail_list.connect("activate", self._on_activate)
         self.list_view = detail_list
+        _a11y_label(detail_list, "Faixas")
         scroll = make_scrolled(detail_list)
         scroll.get_vadjustment().connect("value-changed", self._on_scroll)
         self.scroll = scroll
@@ -190,6 +192,7 @@ class PlaylistDetail(Gtk.Box):
         self.header.set_title(item.get("title", "?"))
         self.header.set_subtitle("")
         self.store.remove_all()
+        self.header.focus_back()
         self._fetch_page()
 
     def _setup(self, _factory, item):
@@ -209,6 +212,7 @@ class PlaylistDetail(Gtk.Box):
         playing = bool(current and data.track.video_id == current.video_id)
         row = item.get_child()
         row.set_track(data.track, playing=playing)
+        item.set_accessible_label(row.a11y_text())
         self._schedule_covers()
 
     def _schedule_covers(self):

@@ -8,7 +8,7 @@ import re
 from gi.repository import Gdk, GLib, Gtk, Pango
 
 from ..storage import DiskCoverCache
-from .common import _click, _fmt, _square_cover
+from .common import _a11y_label, _click, _fmt, _square_cover
 
 
 def make_listbox() -> Gtk.ListBox:
@@ -390,6 +390,15 @@ class TrackRow(Gtk.Box):
         self._title.remove_css_class("playing-title")
         self._title.add_css_class("playing-title" if playing else "song-title")
 
+    def a11y_text(self) -> str:
+        track = self._track
+        if track is None:
+            return ""
+        parts = [track.title, track.artist or track.album,
+                 _fmt(track.duration) if track.duration else "",
+                 "tocando agora" if self.has_css_class("playing") else ""]
+        return ", ".join(p for p in parts if p)
+
     def set_track(self, track, *, playing: bool = False, on_play=None):
         if track is not self._track and self._cover is not None:
             self._cover.clear()
@@ -427,6 +436,7 @@ class CollectionRow(Gtk.Box):
     ):
         super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self._on_click = on_click
+        self._a11y = ", ".join(p for p in (title, subtitle) if p)
         self.add_css_class("collection-row")
         self.set_margin_top(6)
         self.set_margin_bottom(6)
@@ -479,6 +489,9 @@ class CollectionRow(Gtk.Box):
         if on_click is not None:
             _click(self, self._activate)
 
+    def a11y_text(self) -> str:
+        return self._a11y
+
     def _activate(self):
         if self._on_click is not None:
             self._on_click()
@@ -494,6 +507,7 @@ class DetailHeader(Gtk.Box):
         back.add_css_class("flat")
         back.set_tooltip_text("Voltar")
         back.set_valign(Gtk.Align.CENTER)
+        self._back = back
         back.connect("clicked", lambda *_: on_back())
         self.append(back)
 
@@ -530,6 +544,10 @@ class DetailHeader(Gtk.Box):
         shuf.connect("clicked", lambda *_: on_shuffle())
         self.append(shuf)
 
+    def focus_back(self):
+        """Ao abrir a subpágina o foco entra nela, não fica na linha escondida."""
+        self._back.grab_focus()
+
     def set_title(self, text: str):
         self._title.set_text(text)
 
@@ -548,13 +566,23 @@ def _row_activate(row):
         activate()
 
 
+def name_row(row):
+    """Dá à linha da lista o nome do conteúdo (faixa ou coleção)."""
+    text = getattr(row.get_first_child(), "a11y_text", None)
+    if text is not None:
+        _a11y_label(row, text())
+
+
 def refresh_playing(listbox: Gtk.Widget, video_id: str | None):
     """Remarca a faixa atual nas linhas existentes, sem reconstruir a lista."""
     row = listbox.get_first_child()
     while row is not None:
         child = row.get_first_child()
         if isinstance(child, TrackRow) and child._track is not None:
-            child.set_playing(child._track.video_id == video_id)
+            playing = child._track.video_id == video_id
+            if playing != child.has_css_class("playing"):
+                child.set_playing(playing)
+                name_row(row)
         row = row.get_next_sibling()
 
 
@@ -565,5 +593,6 @@ def wrap_row(child: Gtk.Widget, css_class: str | None = None) -> Gtk.ListBoxRow:
         row.add_css_class(css_class)
     row.set_child(child)
     row.connect("activate", _row_activate)
+    name_row(row)
     return row
 

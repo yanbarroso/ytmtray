@@ -373,6 +373,55 @@ class PopupBugsTest(unittest.TestCase):
         pedidos[0](b"capa de a")
         row.set_cover_data.assert_not_called()
 
+    # ---------- acessibilidade ----------
+
+    def test_todo_botao_so_com_icone_tem_dica(self):
+        # sem rótulo, o GTK usa a dica como nome acessível
+        self.b.queue, self.b.index = list(self.tracks), 0
+        self.popup.tab("queue").refresh()
+        library = self.popup.tab("library")
+        library._pl_hidden = False
+        self.b.prefetch_playlist = lambda *_a, **_k: None
+        library._set_playlists([{"id": "P1", "title": "Estrada", "count": 1}])
+        self.search._query = "x"
+        self.search._set_results(self.tracks)
+        botoes = self._botoes(self.popup)
+        self.assertGreater(len(botoes), 15)
+        for btn in botoes:
+            if isinstance(btn.get_parent(), Gtk.MenuButton):
+                btn = btn.get_parent()
+            self.assertTrue(
+                btn.get_tooltip_text() or any(self._textos(btn)), btn)
+
+    def test_nome_da_linha_diz_a_faixa_e_se_esta_tocando(self):
+        from ytmtray.ui import widgets
+
+        row = widgets.TrackRow(Track("v", "Farol", "Lia", duration=184))
+        self.assertEqual(row.a11y_text(), "Farol, Lia, 3:04")
+        row.set_playing(True)
+        self.assertEqual(row.a11y_text(), "Farol, Lia, 3:04, tocando agora")
+        self.assertEqual(
+            widgets.CollectionRow("Estrada", subtitle="84 faixas").a11y_text(),
+            "Estrada, 84 faixas")
+
+    def test_campos_listas_e_barra_tem_nome(self):
+        library = self.popup.tab("library")
+        for widget in (
+            self.popup.player_bar.progress, self.search.search_entry,
+            self.search.search_list, self.search.detail_list,
+            self.popup.tab("queue").queue_list, library.pl_list_filter,
+            library.playlist_list, library.detail.track_filter,
+            library.detail.list_view,
+        ):
+            self.assertTrue(Gtk.test_accessible_has_property(
+                widget, Gtk.AccessibleProperty.LABEL), widget)
+
+    def test_aviso_e_lido_pelo_leitor_de_tela(self):
+        self.popup.announce = mock.Mock()
+        self.popup.show_error("Não consegui tocar esta faixa")
+        self.popup.announce.assert_called_once_with(
+            "Não consegui tocar esta faixa", Gtk.AccessibleAnnouncementPriority.HIGH)
+
     def test_linha_fora_da_tela_nao_baixa_capa(self):
         detail = self.popup.tab("library").detail
         self.b.fetch_bytes = mock.Mock()

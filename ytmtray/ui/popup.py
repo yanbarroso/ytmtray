@@ -248,6 +248,10 @@ class Popup(Gtk.Window):
         self._toast = toast
         self._toast_text = text
         self.toasts.add_toast(toast)
+        # o aviso não recebe foco: sem isto o leitor de tela não o lê
+        self.announce(text, (
+            Gtk.AccessibleAnnouncementPriority.HIGH if error
+            else Gtk.AccessibleAnnouncementPriority.MEDIUM))
 
     def _toast_dismissed(self, toast):
         if self._toast is toast:
