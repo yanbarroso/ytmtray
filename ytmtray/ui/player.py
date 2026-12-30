@@ -200,7 +200,7 @@ class PlayerBar(Gtk.Box):
                 self.progress.set_value(0)
                 self.progress.set_sensitive(False)
                 self.time_lbl.set_text("0:00")
-                self.dur_lbl.set_text("0:00")
+                self.dur_lbl.set_text(_fmt(track.duration))
         else:
             self.title_lbl.set_text("Nada tocando")
             self.title_lbl.set_tooltip_text(None)

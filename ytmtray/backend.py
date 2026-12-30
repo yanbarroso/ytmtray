@@ -11,6 +11,7 @@ import random
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, fields
 
 from gi.repository import GLib, GObject
 
@@ -29,6 +30,23 @@ from .storage import (
 def _log_tech(context: str, exc: Exception):
     detail = " ".join(f"{type(exc).__name__}: {exc}".split())
     print(f"ytmtray: {context}: {detail[:200]}", file=sys.stderr)
+
+
+def _track_from_dict(data) -> Track | None:
+    """Faixa salva em disco; `None` se faltar algo ou o tipo não bater."""
+    if not isinstance(data, dict):
+        return None
+    values = {}
+    for field in fields(Track):
+        value = data.get(field.name, "" if field.name != "duration" else 0)
+        # bool é int em Python, mas não é duração
+        kind = int if field.name == "duration" else str
+        if not isinstance(value, kind) or isinstance(value, bool):
+            return None
+        values[field.name] = value
+    if not values["video_id"] or not values["title"]:
+        return None
+    return Track(**values)
 
 
 class Backend(GObject.Object):
@@ -75,8 +93,10 @@ class Backend(GObject.Object):
         self._generation = 0
         self.repeat = "off"
         self.shuffle = False
-        # só o daemon grava repetir/aleatório (ver restore_player_state)
+        # só o daemon grava repetir, aleatório e a última faixa
+        # (ver restore_player_state)
         self._player_state_file = None
+        self._last_track: dict | None = None
         self._last_volume = 70
         self._liked: set[str] = set()
         # cliente do YouTube Music: busca, playlists e paginação vivem no
@@ -98,12 +118,13 @@ class Backend(GObject.Object):
             "art": "",
         }
 
-    # ---------- repetir e aleatório ----------
+    # ---------- estado salvo: repetir, aleatório e última faixa ----------
 
     def restore_player_state(self, path: str, legacy: str | None = None):
-        """Restaura repetir/aleatório e passa a gravá-los em `path`.
+        """Restaura repetir, aleatório e a última faixa; passa a gravá-los em `path`.
 
-        Só o daemon chama: ele é o dono desses modos, que mudam pelo popup,
+        A faixa volta pausada e no início: o stream só é resolvido no play.
+        Só o daemon chama: ele é o dono desse estado, que muda pelo popup,
         pelo MPRIS ou pela extensão. `legacy` é o state.json antigo do popup.
         """
         data = read_json_dict(path)
@@ -114,17 +135,38 @@ class Backend(GObject.Object):
             self.repeat = data["repeat"]
         self.shuffle = bool(data.get("shuffle"))
         self._player_state_file = path
+        track = _track_from_dict(data.get("track"))
+        if track is not None and not self.queue:
+            self._last_track = asdict(track)
+            self.queue = [track]
+            self.index = 0
+            # o MPRIS sobe depois: já encontra a faixa
+            self.update_snapshot()
+
+    def _save_player_state(self):
+        if not self._player_state_file:
+            return
+        data = {"repeat": self.repeat, "shuffle": self.shuffle}
+        if self._last_track:
+            data["track"] = self._last_track
+        try:
+            write_json_atomic(self._player_state_file, data)
+        except OSError as exc:
+            _log_tech("player-state", exc)
+
+    def _remember_track(self):
+        """Grava a faixa que está tocando, se mudou; esvaziar a fila não a apaga."""
+        if not self._player_state_file or not self.snapshot["playing"]:
+            return
+        track = self.current
+        data = asdict(track) if track else None
+        if data and data != self._last_track:
+            self._last_track = data
+            self._save_player_state()
 
     def _options_changed(self):
         """Repetir/aleatório mudou: grava e avisa o MPRIS."""
-        if self._player_state_file:
-            try:
-                write_json_atomic(
-                    self._player_state_file,
-                    {"repeat": self.repeat, "shuffle": self.shuffle},
-                )
-            except OSError as exc:
-                _log_tech("player-state", exc)
+        self._save_player_state()
         if self.mpris_hook:
             self.mpris_hook("options")
 
@@ -141,6 +183,7 @@ class Backend(GObject.Object):
             position=self.time_pos,
             playing=self.playing,
         )
+        self._remember_track()
         cover_changed = vid != self._cover_vid
         if cover_changed:
             self._cover_vid = vid
@@ -384,7 +427,10 @@ class Backend(GObject.Object):
 
     @property
     def paused(self) -> bool:
-        return bool(self._mpv and self._mpv.pause)
+        if self._mpv is None:
+            # faixa restaurada: o mpv só nasce no primeiro play
+            return self.current is not None
+        return bool(self._mpv.pause)
 
     @property
     def time_pos(self) -> float:
@@ -558,6 +604,8 @@ class Backend(GObject.Object):
                     self._play_index(self.current_index)
             else:
                 self._mpv.pause = not self._mpv.pause
+        elif self.current is not None:
+            self._play_index(self.current_index)
 
     def next(self):
         idx = self._next_index(wrap=False)
