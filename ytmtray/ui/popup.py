@@ -257,6 +257,9 @@ class Popup(Gtk.Window):
         self.tabs_box.set_size_request(-1, tabs_h)
 
     def _on_queue_changed(self):
+        if self._tabs:
+            self._tabs["search"].refresh_playing()
+            self._tabs["library"].detail.refresh_playing()
         # fila oculta não reconstrói linhas: refresh acontece ao mostrar a aba
         if self._tabs and self.stack.get_visible_child_name() == "queue":
             self._tabs["queue"].refresh()
@@ -271,7 +274,10 @@ class Popup(Gtk.Window):
         self._last_tab = name
         if name == "queue":
             # idle: não atrasa o present() de quem abre já na aba Fila
-            GLib.idle_add(lambda: (self._tabs["queue"].refresh(), False)[1])
+            GLib.idle_add(lambda: (
+                self._tabs["queue"].refresh(),
+                self._tabs["queue"].scroll_to_current(),
+                False)[-1])
         if name == "library":
             self.tab("library").on_shown()
         self._style_tabs(name)

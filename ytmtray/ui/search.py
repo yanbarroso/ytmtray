@@ -7,6 +7,7 @@ import os
 from gi.repository import GLib, Gtk
 
 from ..storage import DiskCoverCache
+from .common import _plural
 from .playlist_detail import PlaylistDetail
 from .widgets import (
     CollectionRow,
@@ -15,6 +16,7 @@ from .widgets import (
     clear_listbox,
     make_listbox,
     make_scrolled,
+    refresh_playing,
     show_empty,
     show_loading,
     wrap_row,
@@ -110,6 +112,15 @@ class SearchTab(Gtk.Box):
         self.search_detail_pages.add_named(self.search_detail, "playlist")
         self.search_stack.add_named(self.search_detail_pages, "detail")
         self.append(self.search_stack)
+        self._render_results()
+
+    def refresh_playing(self):
+        """A faixa atual mudou: remarca resultados e detalhes já montados."""
+        current = self.backend.current
+        vid = current.video_id if current else None
+        refresh_playing(self.search_list, vid)
+        refresh_playing(self.detail_list, vid)
+        self.search_detail.refresh_playing()
 
     def focus_entry(self):
         """Foca a busca (chamado ao abrir a aba com Ctrl+F)."""
@@ -144,7 +155,7 @@ class SearchTab(Gtk.Box):
         self._query = query
         if not query:
             self._results = None
-            clear_listbox(self.search_list)
+            self._render_results()
             return
         self._search_timer = GLib.timeout_add(400, lambda: self._run_search(query))
 
@@ -277,7 +288,7 @@ class SearchTab(Gtk.Box):
             self.detail_header.set_subtitle("")
             show_empty(self.detail_list, "Nada encontrado")
             return
-        self.detail_header.set_subtitle(f"{len(tracks)} músicas")
+        self.detail_header.set_subtitle(_plural(len(tracks), "música"))
         current = self.backend.current
         for i, track in enumerate(tracks):
             playing = bool(current and track.video_id == current.video_id)

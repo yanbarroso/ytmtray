@@ -162,7 +162,14 @@ CSS = CSS.replace("__POPUP_RADIUS__", str(POPUP_RADIUS))
 
 def _fmt(seconds: float) -> str:
     seconds = max(0, int(seconds))
+    if seconds >= 3600:
+        return f"{seconds // 3600}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
     return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+def _plural(n, singular: str) -> str:
+    """'1 faixa', '2 faixas'; aceita o número já formatado pela API."""
+    return f"{n} {singular}" if str(n) == "1" else f"{n} {singular}s"
 
 
 @lru_cache(maxsize=8192)
