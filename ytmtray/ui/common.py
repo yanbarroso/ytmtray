@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import types
 import unicodedata
 from collections import OrderedDict
@@ -122,12 +123,7 @@ searchentry entry:focus-within {
 .eq { color: @accent_color; animation: eqpulse 800ms ease-in-out infinite alternate; }
 @keyframes eqpulse { from { opacity: 0.35; } to { opacity: 1; } }
 .duration { opacity: 0.55; }
-.row-actions { opacity: 0; transition: opacity 120ms ease; }
-.track-row:hover .row-actions,
-.track-row:focus-within .row-actions,
-row:hover .row-actions,
-row:focus-within .row-actions { opacity: 1; }
-/* fila: a duração dá lugar ao botão de remover, no mesmo espaço */
+/* a duração dá lugar à ação da linha, no mesmo espaço */
 .row-swap button { opacity: 0; transition: opacity 120ms ease; }
 .row-swap .duration { transition: opacity 120ms ease; }
 row:hover .row-swap button,
@@ -160,6 +156,10 @@ listview.track-list > row:hover {
 }
 .track-row { padding: 6px 6px 6px 8px; }
 .track-row.playing { background: alpha(@accent_bg_color, 0.14); }
+/* tela sem itens: sem o cartão vazio em volta */
+list.boxed-list.status-list { background: transparent; border-color: transparent; }
+.status-title { font-weight: 700; }
+.menu-title { font-weight: 700; }
 /* som sobre a capa da faixa atual */
 .cover-playing { background: rgba(0, 0, 0, 0.5); color: #ffffff; }
 /* onde a faixa arrastada vai cair */
@@ -179,7 +179,8 @@ row.drop-after { box-shadow: inset 0 -2px 0 0 @accent_bg_color; }
   box-shadow: none;
 }
 .toggle-accent:checked,
-.toggle-accent.accent {
+button.toggle-accent.accent,
+menubutton.toggle-accent.accent > button {
   color: @accent_color;
   background: alpha(@accent_bg_color, 0.14);
 }
@@ -202,6 +203,18 @@ def _fmt(seconds: float) -> str:
     if seconds >= 3600:
         return f"{seconds // 3600}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
     return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+_TECH_ERROR = re.compile(r"\b\w*(?:error|exception)\b|traceback", re.IGNORECASE)
+_ERROR_FALLBACK = "Não consegui concluir a ação"
+
+
+def _friendly_error(msg: str) -> str:
+    """Evita vazar nome de exceção/traceback cru no subtítulo do player."""
+    msg = (msg or "").strip()
+    if not msg or _TECH_ERROR.search(msg):
+        return _ERROR_FALLBACK
+    return msg
 
 
 def _plural(n, singular: str) -> str:

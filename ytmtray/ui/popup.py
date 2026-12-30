@@ -6,15 +6,25 @@ import json
 import os
 import sys
 
-from gi.repository import Gdk, Gio, GLib, Gtk
+import gi
 
-from ..backend import CONFIG_DIR, Backend
-from ..storage import write_json_atomic
-from .common import CSS, POPUP_H, POPUP_W, STATE_FILE, TABS
-from .player import PlayerBar
-from .playlists import PlaylistsTab
-from .queue import QueueTab
-from .search import SearchTab
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
+
+from ..backend import CONFIG_DIR, Backend  # noqa: E402
+from ..storage import write_json_atomic  # noqa: E402
+from .common import (  # noqa: E402
+    CSS,
+    POPUP_H,
+    POPUP_W,
+    STATE_FILE,
+    TABS,
+    _friendly_error,
+)
+from .player import PlayerBar  # noqa: E402
+from .playlists import PlaylistsTab  # noqa: E402
+from .queue import QueueTab  # noqa: E402
+from .search import SearchTab  # noqa: E402
 
 # schema/settings do Blur my Shell (raiz e componente "applications")
 BMS_SCHEMA = "org.gnome.shell.extensions.blur-my-shell.applications"
@@ -50,6 +60,8 @@ def _power_saver_active() -> bool:
 
 class Popup(Gtk.Window):
     def __init__(self, app, backend: Backend, *, state_file=None):
+        if not Adw.is_initialized():
+            Adw.init()  # Adw.Application já faz isso; testes não usam uma
         super().__init__(application=app)
         self.backend = backend
         self._state_file = state_file or STATE_FILE
@@ -66,6 +78,7 @@ class Popup(Gtk.Window):
         self._was_active = False
         self._shown_mono = 0
         self._focus_id = 0
+        self._toast_text = ""
         self._load_state()
         # app abre sempre expandido (abas); o compacto vive na extensão
         self._expanded = True
@@ -86,7 +99,11 @@ class Popup(Gtk.Window):
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         for side in ("top", "bottom", "start", "end"):
             getattr(body, f"set_margin_{side}")(10)
-        card.append(body)
+        # avisos por cima do conteúdo, sem disputar espaço com o player
+        self.toasts = Adw.ToastOverlay()
+        self.toasts.set_child(body)
+        self._toast = None
+        card.append(self.toasts)
 
         body.append(self._build_player_bar())
 
@@ -125,7 +142,7 @@ class Popup(Gtk.Window):
         self._setup_keys()
 
         backend.connect("queue-changed", lambda *_: self._on_queue_changed())
-        backend.connect("error", lambda _b, msg: self.player_bar.show_error(msg))
+        backend.connect("error", lambda _b, msg: self.show_error(msg))
 
         # o timer do player segue a visibilidade: parado com o popup fechado
         self.connect("notify::visible",
@@ -142,7 +159,8 @@ class Popup(Gtk.Window):
             ("search", "Buscar", SearchTab(
                 self.backend,
                 on_play=lambda tracks, shuffle=False: self._play_loaded(tracks, shuffle),
-                on_error=self.player_bar.show_error,
+                on_error=self.show_error,
+                on_message=self.show_message,
                 on_open_tab=self._open_tab,
                 library=lambda: self._tabs["library"],
             )),
@@ -177,7 +195,7 @@ class Popup(Gtk.Window):
 
     def _play_loaded(self, tracks, shuffle=False):
         if not tracks:
-            self.player_bar.show_error("Nada para tocar")
+            self.show_message("Nada para tocar")
             return
         queue_tab = self.tab("queue")
         queue_tab.show_loading()
@@ -196,8 +214,44 @@ class Popup(Gtk.Window):
             on_open_tab=self._open_tab,
             on_track_menu=lambda track, pop:
                 self.tab("search").track_menu_body(track, pop),
+            on_error=self.show_error,
         )
         return self.player_bar
+
+    # ---------- avisos ----------
+
+    def show_message(self, text):
+        """Confirmação ou informação curta."""
+        self._show_toast(text)
+
+    def show_error(self, msg):
+        """Falha: ícone de alerta e mais tempo na tela."""
+        self._show_toast(_friendly_error(msg)[:100], error=True)
+
+    def _show_toast(self, text, error=False):
+        # um aviso por vez: o novo substitui o anterior em vez de entrar na fila
+        if self._toast is not None:
+            self._toast.dismiss()
+        toast = Adw.Toast(title="", timeout=5 if error else 3)
+        box = Gtk.Box(spacing=8)
+        if error:
+            box.append(Gtk.Image.new_from_icon_name("dialog-warning-symbolic"))
+        label = Gtk.Label(label=text)
+        label.set_wrap(True)
+        # sem isto o Adw espreme o texto e quebra no meio das palavras
+        label.set_natural_wrap_mode(Gtk.NaturalWrapMode.NONE)
+        label.set_width_chars(min(len(text), 26))
+        label.set_xalign(0)
+        box.append(label)
+        toast.set_custom_title(box)
+        toast.connect("dismissed", self._toast_dismissed)
+        self._toast = toast
+        self._toast_text = text
+        self.toasts.add_toast(toast)
+
+    def _toast_dismissed(self, toast):
+        if self._toast is toast:
+            self._toast = None
 
     def _style_tabs(self, name):
         order = ["search", "queue", "library"]

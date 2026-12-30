@@ -3,25 +3,12 @@
 from __future__ import annotations
 
 import os
-import re
-import time
 
 from gi.repository import Gdk, GLib, Gtk, Pango
 
 from ..storage import DiskCoverCache
 from .common import _click, _fmt
 from .widgets import CoverImage
-
-_TECH_ERROR = re.compile(r"\b\w*(?:error|exception)\b|traceback", re.IGNORECASE)
-_ERROR_FALLBACK = "Não consegui concluir a ação"
-
-
-def _friendly_error(msg: str) -> str:
-    """Evita vazar nome de exceção/traceback cru no subtítulo do player."""
-    msg = (msg or "").strip()
-    if not msg or _TECH_ERROR.search(msg):
-        return _ERROR_FALLBACK
-    return msg
 
 
 class PlayerBar(Gtk.Box):
@@ -32,19 +19,19 @@ class PlayerBar(Gtk.Box):
     mora aqui (ver R9).
     """
 
-    def __init__(self, backend, *, on_open_tab, on_track_menu=None):
+    def __init__(self, backend, *, on_open_tab, on_track_menu=None,
+                 on_error=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.backend = backend
         self._on_open_tab = on_open_tab
         self._on_track_menu = on_track_menu
+        self._on_error = on_error or (lambda _msg: None)
         self._track_pop = Gtk.Popover() if on_track_menu else None
         self._cover_for = None
         self._progress_vid = None
         self._seeking = False
         self._tick_id = 0
         self._sync = False
-        self._error_msg = ""
-        self._error_ts = 0.0
         self._like_pending = ""
         self._seek_timer = 0
         self._seek_pressed = False
@@ -181,12 +168,10 @@ class PlayerBar(Gtk.Box):
         track = b.current
         for btn in (self.like_btn, self.prev_btn, self.play_btn, self.next_btn):
             btn.set_sensitive(track is not None)
-        if self._error_msg and time.monotonic() - self._error_ts >= 5:
-            self._error_msg = ""
         if track:
             self.title_lbl.set_text(track.title)
             self.title_lbl.set_tooltip_text(track.title)
-            sub = self._error_msg or track.artist or track.album
+            sub = track.artist or track.album
             self.artist_lbl.set_text(sub)
             self.artist_lbl.set_tooltip_text(sub)
             self.artist_lbl.set_visible(bool(sub))
@@ -219,9 +204,8 @@ class PlayerBar(Gtk.Box):
             self.title_lbl.set_text("Nada tocando")
             self.title_lbl.set_tooltip_text(None)
             self._show_liked(False)
-            sub = self._error_msg or "Busque e toque"
-            self.artist_lbl.set_text(sub)
-            self.artist_lbl.set_tooltip_text(sub)
+            self.artist_lbl.set_text("Busque e toque")
+            self.artist_lbl.set_tooltip_text(None)
             self.artist_lbl.set_visible(True)
             self._cover_for = None
             self.cover.clear()
@@ -271,7 +255,7 @@ class PlayerBar(Gtk.Box):
             self._like_pending = ""
         if ok:
             return
-        self.show_error("Não consegui curtir (login?)")
+        self._on_error("Não consegui curtir (login?)")
         self._show_liked(not wanted)
 
     def _cover_cache(self):
@@ -351,9 +335,3 @@ class PlayerBar(Gtk.Box):
         self._seek_timer = 0
         self._seeking = False
         return False
-
-    def show_error(self, msg):
-        self._error_msg = _friendly_error(msg)[:100]
-        self._error_ts = time.monotonic()
-        self.artist_lbl.set_text(self._error_msg)
-        self.artist_lbl.set_visible(True)
