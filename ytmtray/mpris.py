@@ -24,7 +24,7 @@ def start(backend: Backend, app=None, on_quit=None) -> threading.Thread:
 
 def build_adapter(backend: Backend, app=None, on_quit=None):
     """Adapter MPRIS sobre o cache do backend (instanciável nos testes)."""
-    from mpris_server import PlayerAdapter, PlayState
+    from mpris_server import LoopStatus, PlayerAdapter, PlayState
     from mpris_server.mpris.metadata import MetadataEntries
 
     class Adapter(PlayerAdapter):
@@ -154,6 +154,25 @@ def build_adapter(backend: Backend, app=None, on_quit=None):
 
         def set_volume(self, volume):
             _pub(lambda: setattr(backend, "volume", round(volume * 100)))
+
+        def get_shuffle(self):
+            return bool(backend.shuffle)
+
+        def set_shuffle(self, value):
+            _pub(lambda: backend.set_shuffle(value))
+
+        # LoopStatus do mpris_server deriva destes dois (interfaces/player.py)
+        def is_repeating(self):
+            return backend.repeat != "off"
+
+        def is_playlist(self):
+            return backend.repeat == "all"
+
+        def set_loop_status(self, value):
+            mode = {LoopStatus.NONE: "off", LoopStatus.PLAYLIST: "all",
+                    LoopStatus.TRACK: "one"}.get(value)
+            if mode:
+                _pub(lambda: backend.set_repeat(mode))
 
         @staticmethod
         def _pause():
