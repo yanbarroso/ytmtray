@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from gi.repository import Gdk, Gtk, Pango
+from gi.repository import Gdk, GLib, Gtk, Pango
 
 from .common import _click, _fmt, _square_cover
 
@@ -64,6 +64,7 @@ class CoverImage(Gtk.Overlay):
         super().__init__()
         self._size = size
         self._raw_data: bytes | None = None
+        self._cover_gen = 0
 
         self.set_halign(Gtk.Align.CENTER)
         self.set_valign(Gtk.Align.CENTER)
@@ -101,13 +102,24 @@ class CoverImage(Gtk.Overlay):
             return
         self._apply_size(size)
         if self._raw_data:
+            self._cover_gen += 1
             self._apply_bytes(self._raw_data)
 
     def set_bytes(self, data: bytes, *, keep_raw: bool = True) -> bool:
         if not data:
             return False
         self._raw_data = data if keep_raw else None
-        return self._apply_bytes(data)
+        # decode fora do caminho síncrono (refresh/abertura): aplica num tick
+        self._cover_gen += 1
+        gen = self._cover_gen
+        GLib.timeout_add(16, self._apply_deferred, data, gen)
+        return True
+
+    def _apply_deferred(self, data, gen):
+        if gen != self._cover_gen:
+            return False
+        self._apply_bytes(data)
+        return False
 
     def _apply_bytes(self, data: bytes) -> bool:
         try:
@@ -119,6 +131,7 @@ class CoverImage(Gtk.Overlay):
             return False
 
     def clear(self):
+        self._cover_gen += 1
         self._raw_data = None
         self._pic.set_paintable(None)
         self._icon.set_visible(True)
@@ -162,6 +175,7 @@ class TrackRow(Gtk.Box):
         self._on_play = None
         self._menu_builder = menu_builder
         self._menu_track = None
+        self._pop = None
 
         # capa opcional (linhas de música da busca); sem ela a linha é só texto
         self._cover = CoverImage(size=cover_size) if cover_size > 0 else None
@@ -211,6 +225,8 @@ class TrackRow(Gtk.Box):
         if menu_widget is not None:
             menu_widget.set_valign(Gtk.Align.CENTER)
             self.append(menu_widget)
+            if isinstance(menu_widget, Gtk.MenuButton):
+                self._pop = menu_widget.get_popover()
         elif menu_builder is not None:
             self._pop = Gtk.Popover()
             self._pop.connect("show", _menu_show)
@@ -221,12 +237,33 @@ class TrackRow(Gtk.Box):
             btn.set_popover(self._pop)
             self.append(btn)
 
+        # botão direito abre o mesmo menu ⋯, sem precisar achar o botão
+        if self._pop is not None:
+            gesture = Gtk.GestureClick()
+            gesture.set_button(3)
+            gesture.connect("pressed", self._on_secondary_click)
+            self.add_controller(gesture)
+
         _click(self, self._activate)
         self.set_track(track, playing=playing, on_play=on_play, actions=actions)
 
     def _activate(self):
         if self._on_play is not None:
             self._on_play()
+
+    def _on_secondary_click(self, gesture, _n, x, y):
+        if self._track is None or self._pop is None:
+            return
+        # popup_at_pointer não existe neste binding: aponta via retângulo
+        parent = self._pop.get_parent()
+        if parent is not None:
+            translated = parent.translate_coordinates(self, int(x), int(y))
+            if translated is not None:
+                rect = Gdk.Rectangle()
+                rect.x, rect.y = translated
+                rect.width = rect.height = 1
+                self._pop.set_pointing_to(rect)
+        self._pop.popup()
 
     def _menu_build(self, pop):
         """Constrói o corpo do menu no primeiro clique e quando a faixa muda."""

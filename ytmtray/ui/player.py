@@ -32,12 +32,14 @@ class PlayerBar(Gtk.Box):
     """
 
     def __init__(self, backend, *, on_open_tab, on_toggle_expand,
-                 on_state_changed):
+                 on_state_changed, on_track_menu=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.backend = backend
         self._on_open_tab = on_open_tab
         self._on_toggle_expand = on_toggle_expand
         self._on_state_changed = on_state_changed
+        self._on_track_menu = on_track_menu
+        self._track_pop = Gtk.Popover() if on_track_menu else None
         self._cover_for = None
         self._progress_vid = None
         self._seeking = False
@@ -81,33 +83,16 @@ class PlayerBar(Gtk.Box):
         self.compact_play.connect("clicked", lambda *_: self.backend.toggle())
         top.append(self.compact_play)
 
-        right = Gtk.Box(spacing=2)
-        right.set_valign(Gtk.Align.CENTER)
-        # atalhos rápidos visíveis só no modo recolhido (expandido já tem as abas)
-        self.quick_tabs_box = Gtk.Box(spacing=2)
-        for icon, tip, tab in (
-            ("system-search-symbolic", "Buscar (Ctrl+F)", "search"),
-            ("view-list-symbolic", "Fila", "queue"),
-            ("playlist-symbolic", "Playlists", "library"),
-        ):
-            btn = Gtk.Button.new_from_icon_name(icon)
-            btn.add_css_class("flat")
-            btn.add_css_class("now-action")
-            btn.set_size_request(24, 24)
-            btn.set_tooltip_text(tip)
-            btn.connect("clicked", lambda *_, t=tab: self._on_open_tab(t))
-            self.quick_tabs_box.append(btn)
-        right.append(self.quick_tabs_box)
-        self.expand_btn = Gtk.Button.new_from_icon_name("pan-down-symbolic")
-        self.expand_btn.add_css_class("flat")
-        self.expand_btn.add_css_class("now-action")
-        self.expand_btn.set_size_request(24, 24)
-        self.expand_btn.set_tooltip_text("Expandir")
-        self.expand_btn.connect("clicked", lambda *_: self._on_toggle_expand())
-        right.append(self.expand_btn)
-        top.append(right)
-
         self.append(top)
+
+        # botão direito na capa/título: menu da faixa atual (mesmo ⋯ das linhas)
+        if self._track_pop is not None:
+            self._track_pop.set_parent(top)
+            for w in (self.cover, texts):
+                gesture = Gtk.GestureClick()
+                gesture.set_button(3)
+                gesture.connect("pressed", self._on_track_secondary)
+                w.add_controller(gesture)
 
         # tempos acima da barra: 0:00 à esquerda, 0:00 à direita
         self.times_box = Gtk.Box(spacing=6)
@@ -189,6 +174,24 @@ class PlayerBar(Gtk.Box):
         self.shuffle_btn.set_active(self.backend.shuffle)
         self._sync = False
         self._apply_repeat()
+    def _on_track_secondary(self, gesture, _n, x, y):
+        track = self.backend.current
+        if track is None or self._on_track_menu is None:
+            return
+        pop = self._track_pop
+        pop.set_child(self._on_track_menu(track, pop))
+        # popup_at_pointer não existe neste binding: aponta via retângulo
+        parent = pop.get_parent()
+        origin = gesture.get_widget()
+        if parent is not None and origin is not None:
+            translated = parent.translate_coordinates(origin, int(x), int(y))
+            if translated is not None:
+                rect = Gdk.Rectangle()
+                rect.x, rect.y = translated
+                rect.width = rect.height = 1
+                pop.set_pointing_to(rect)
+        pop.popup()
+
     def set_expanded(self, on):
         """Modo expandido: mostra os controles; recolhido: só o mini player."""
         if on == self._compact:
@@ -198,13 +201,10 @@ class PlayerBar(Gtk.Box):
             self.seek_box,
             self.controls_box,
             self.vol_box,
-            self.quick_tabs_box,
         ):
             widget.set_visible(not on)
         self.compact_play.set_visible(on)
         self.cover.set_size(40 if on else 64)
-        self.expand_btn.set_icon_name("pan-up-symbolic" if on else "pan-down-symbolic")
-        self.expand_btn.set_tooltip_text("Recolher" if on else "Expandir")
 
     def set_ticking(self, on: bool):
         """Liga/desliga o loop do player (o Popup chama no notify::visible)."""
