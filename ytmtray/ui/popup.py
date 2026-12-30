@@ -193,7 +193,6 @@ class Popup(Gtk.Window):
         self.player_bar = PlayerBar(
             self.backend,
             on_open_tab=self._open_tab,
-            on_toggle_expand=lambda: None,
             on_state_changed=self._save_state,
             on_track_menu=lambda track, pop:
                 self.tab("search").track_menu_body(track, pop),
@@ -289,8 +288,6 @@ class Popup(Gtk.Window):
         if tab in TABS:
             self._last_tab = tab
         self._expanded = bool(on)
-        # mini antes de medir: o topo encolhe junto com a expansão
-        self.player_bar.set_expanded(on)
         if self._tabs and self.stack.get_visible_child_name() != self._last_tab:
             self.stack.set_visible_child_name(self._last_tab)
         self._style_tabs(self._last_tab)
@@ -485,10 +482,11 @@ class Popup(Gtk.Window):
             surface.queue_render()
 
     def _card_chrome(self):
-        """Altura fora do conteúdo: margens do card + body + mini player + spacing."""
+        """Altura fora do conteúdo: margens do card + body + player + spacing."""
         card = self.get_child()
         margens = card.get_margin_top() + card.get_margin_bottom()
-        return margens + 20 + 40 + 10
+        player = self.player_bar.measure(Gtk.Orientation.VERTICAL, POPUP_W - 20)
+        return margens + 20 + player.natural + 10
 
     # ---------- janela ----------
 

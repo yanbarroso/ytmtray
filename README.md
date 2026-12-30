@@ -3,17 +3,16 @@
 Player leve de YouTube Music para Ubuntu/GNOME: ícone na bandeja, popup compacto
 (GTK4 + libadwaita) e áudio pelo mpv (libmpv, sem Electron, sem WebView).
 
-Popup em dois estados. Recolhido (padrão): capa 64px, título/artista, barra
-com tempos, shuffle/anterior/play/próxima/repeat/curtir, volume com %. Ao
-expandir (seta ⌄ ou ícones de busca/fila/playlists), o player vira mini
-(capa 40) e as abas descem num `Gtk.Revealer` (200 ms): Buscar com debounce,
-chips de filtro e view de detalhe (tocar tudo/embaralhar); Fila com faixa atual
-no topo, ações no hover, drag and drop, limpar fila e duração total; Playlists
+O popup abre sempre com as abas. No topo, o player: capa 48px, título/artista,
+curtir/anterior/play/próxima e a barra de progresso entre os tempos. O seek é
+enviado ao soltar a barra. Volume, aleatório e repetir ficam no menu compacto
+da extensão. Abaixo, as abas: Buscar com debounce, chips de filtro e view de
+detalhe (tocar tudo/embaralhar); Fila com ações no hover, drag and drop, limpar
+fila e duração total; Playlists
 com login verificado. Conteúdo de cada aba é construído só na primeira
 abertura; altura limitada a 70% da tela com rolagem interna.
 
-Atalhos: **Ctrl+F** expande e foca a busca; **Esc** recolhe e, se já recolhido,
-fecha. `expanded` e `last_tab` ficam em `~/.config/ytmtray/state.json`; `repeat` e `shuffle`
+Atalhos: **Ctrl+F** foca a busca; **Esc** fecha. `expanded` e `last_tab` ficam em `~/.config/ytmtray/state.json`; `repeat` e `shuffle`
 são do daemon e ficam em `player-state.json`, na mesma pasta. Ao tocar uma música da busca, o app monta a fila com as sugestões
 do YouTube Music (a mesma rádio do site). MPRIS integrado (teclas de mídia e
 widget "Tocando agora" do GNOME), com `PropertiesChanged` para atualização
@@ -229,7 +228,7 @@ ytmtray/
   storage.py   escrita atômica, cache de capas e caminhos de configuração
   ui/          popup GTK4/libadwaita
     popup.py     janela, CSS, Revealer, atalhos, state.json
-    player.py    capa, progresso, controles, volume
+    player.py    capa, controles e progresso
     search.py    busca, chips, detalhe, menu ⋯
     queue.py     fila, hover, drag and drop
     playlists.py login e lista da biblioteca

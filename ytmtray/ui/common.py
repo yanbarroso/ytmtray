@@ -13,7 +13,7 @@ from gi.repository import GdkPixbuf, Gtk
 
 from ..backend import CONFIG_DIR
 
-POPUP_W, POPUP_H = 360, 520
+POPUP_W, POPUP_H = 360, 560
 # raio único do card (px lógicos): usado no CSS e convertido pro BMS em popup.py
 POPUP_RADIUS = 16
 STATE_FILE = os.path.join(CONFIG_DIR, "state.json")
@@ -48,11 +48,8 @@ CSS = """
   background: alpha(@theme_fg_color, 0.08);
   box-shadow: 0 2px 6px rgba(0,0,0,0.35);
 }
-/* barra de progresso do player: trilha com margem fixa (o padrão do tema
-   varia por versão) para os rótulos de tempo encostarem nas pontas */
+/* barra de progresso do player: a linha já tem os tempos nas pontas */
 scale.player-seek trough {
-  margin-left: 12px;
-  margin-right: 12px;
   /* o padrão do tema é quase da cor do card: a trilha some e a barra parece
      começar onde está o preenchimento */
   background-color: alpha(@theme_fg_color, 0.16);
@@ -60,11 +57,8 @@ scale.player-seek trough {
   border-radius: 2px;
 }
 scale.player-seek {
-  /* área de clique alta (24px) com margens negativas: o visual continua
-     colado nos tempos, mas acertar o seek fica mais fácil */
+  /* área de clique mais alta que a trilha */
   min-height: 24px;
-  margin-top: -5px;
-  margin-bottom: -5px;
   padding: 0;
 }
 scale.player-seek slider {
@@ -91,6 +85,19 @@ searchentry entry:focus-within {
   box-shadow: inset 0 0 0 1px alpha(@accent_bg_color, 0.75);
 }
 .now-title { font-weight: 700; }
+.play-btn {
+  background-color: @accent_bg_color;
+  background-image: none;
+  color: @accent_fg_color;
+  border-color: transparent;
+  box-shadow: none;
+}
+.play-btn:hover { background-color: shade(@accent_bg_color, 1.1); }
+.play-btn:active { background-color: shade(@accent_bg_color, 0.9); }
+.play-btn:disabled {
+  background-color: alpha(@theme_fg_color, 0.08);
+  color: alpha(@theme_fg_color, 0.4);
+}
 .song-title { font-weight: 500; }
 /* botões de ícone do cabeçalho: sem o padding largo do tema */
 .now-action {
@@ -149,6 +156,8 @@ listview.track-list > row:hover {
 }
 .toggle-accent:checked { color: @accent_color; }
 .like-btn { opacity: 0.55; }
+/* apagado sem faixa: a opacidade do tema já basta */
+.like-btn:disabled { opacity: 1; }
 .like-btn:checked { opacity: 1; color: @accent_color; }
 scrolledwindow {
   border-radius: 12px;
