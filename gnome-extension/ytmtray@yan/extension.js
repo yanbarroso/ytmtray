@@ -12,6 +12,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
+import {Slider} from 'resource:///org/gnome/shell/ui/slider.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const PLAYER = 'org.mpris.MediaPlayer2.ytmtray';
@@ -54,6 +55,7 @@ class YtmIndicator extends PanelMenu.Button {
         this._scrollAccum = 0;
         this._menuArtUrl = null;
         this._seekTimer = 0;
+        this._volBeforeMute = 0;
         this._likedFor = null;
         this._liked = false;
 
@@ -234,11 +236,22 @@ class YtmIndicator extends PanelMenu.Button {
         }
     }
 
-    _menuIconButton(iconName, cb, className = 'ytm-menu-btn', iconSize = 20) {
+    _menuIconButton(name, iconName, cb, className = 'ytm-menu-btn', iconSize = 20) {
         const icon = new St.Icon({icon_name: iconName, icon_size: iconSize});
-        const btn = new St.Button({style_class: className, child: icon});
+        const btn = new St.Button({
+            style_class: className, child: icon,
+            accessible_name: name, can_focus: true,
+            // sem CENTER a linha estica o botão até a altura do maior
+            x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER,
+        });
         btn.connect('clicked', cb);
         return {btn, icon};
+    }
+
+    _setEnabled(actor, on) {
+        actor.reactive = on;
+        actor.can_focus = on;
+        actor.opacity = on ? 255 : 102;
     }
 
     _setToggle(btn, on) {
@@ -322,8 +335,10 @@ class YtmIndicator extends PanelMenu.Button {
     }
 
     _applyLikeStyle() {
-        if (this._likeBtn)
-            this._setToggle(this._likeBtn, this._liked);
+        if (!this._likeBtn)
+            return;
+        this._setToggle(this._likeBtn, this._liked);
+        this._likeBtn.accessible_name = this._liked ? 'Descurtir' : 'Curtir';
     }
 
     _toggleLike() {
@@ -341,34 +356,65 @@ class YtmIndicator extends PanelMenu.Button {
         });
     }
 
-    _attachBarDrag(track, apply) {
+    // Slider nativo: onPreview roda a cada mudança do usuário, onCommit só ao concluir
+    _makeSlider(name, onPreview, onCommit) {
+        const slider = new Slider(0);
+        slider.add_style_class_name('ytm-slider');
+        slider.accessible_name = name;
+        // DrawingArea não pinta fundo nem box-shadow: o foco aparece no contêiner
+        const actor = new St.Bin({
+            style_class: 'ytm-slider-box', child: slider,
+            x_expand: true, y_align: Clutter.ActorAlign.CENTER,
+        });
+        slider.connect('key-focus-in',
+            () => actor.add_style_class_name('ytm-slider-focus'));
+        slider.connect('key-focus-out',
+            () => actor.remove_style_class_name('ytm-slider-focus'));
         let dragging = false;
-        const ratioOf = (actor, event) => {
-            const [ax] = actor.get_transformed_position();
-            const [ex] = event.get_coords();
-            const w = actor.get_width() || 1;
-            return Math.min(1, Math.max(0, (ex - ax) / w));
+        let syncing = false;
+        let holdUntil = 0;
+        const commit = () => {
+            // o daemon aplica de forma assíncrona: ignora o valor antigo do 1º poll
+            holdUntil = GLib.get_monotonic_time() + 400000;
+            onCommit(slider.value);
         };
-        track.connect('button-press-event', (actor, event) => {
-            if (event.get_button() !== Clutter.BUTTON_PRIMARY)
-                return Clutter.EVENT_PROPAGATE;
-            dragging = true;
-            apply(ratioOf(actor, event), false);
-            return Clutter.EVENT_STOP;
-        });
-        track.connect('motion-event', (actor, event) => {
-            if (!dragging)
-                return Clutter.EVENT_PROPAGATE;
-            apply(ratioOf(actor, event), false);
-            return Clutter.EVENT_STOP;
-        });
-        track.connect('button-release-event', (actor, event) => {
-            if (!dragging)
-                return Clutter.EVENT_PROPAGATE;
+        slider.connect('drag-begin', () => { dragging = true; });
+        slider.connect('drag-end', () => {
             dragging = false;
-            apply(ratioOf(actor, event), true);
-            return Clutter.EVENT_STOP;
+            commit();
         });
+        slider.connect('notify::value', () => {
+            if (syncing)
+                return;
+            onPreview(slider.value);
+            if (!dragging)
+                commit();  // teclado e scroll
+        });
+        return {
+            actor,
+            slider,
+            // false = usuário mexendo; quem chama não deve sobrescrever o rótulo
+            sync: value => {
+                if (dragging || GLib.get_monotonic_time() < holdUntil)
+                    return false;
+                syncing = true;
+                slider.value = value;
+                syncing = false;
+                return true;
+            },
+        };
+    }
+
+    _toggleMute() {
+        const vol = this._props.Volume;
+        if (typeof vol !== 'number')
+            return;
+        if (vol > 0) {
+            this._volBeforeMute = vol;
+            this._applyVolume(0);
+        } else {
+            this._applyVolume(this._volBeforeMute || 0.7);
+        }
     }
 
     _fmtUs(us) {
@@ -383,7 +429,10 @@ class YtmIndicator extends PanelMenu.Button {
         const pos = this._props.Position ?? 0;
         if (len <= 0)
             return;
-        const offset = Math.round(ratio * len - pos);
+        const target = Math.round(ratio * len);
+        const offset = Math.round(target - pos);
+        // Seek é relativo: o próximo, antes do poll, tem que partir daqui
+        this._props.Position = target;
         Gio.DBus.session.call(
             PLAYER, PLAYER_PATH, PLAYER_IFACE, 'Seek',
             new GLib.Variant('(x)', [offset]), null,
@@ -409,9 +458,7 @@ class YtmIndicator extends PanelMenu.Button {
                     img = `background-image: url("${path}");`;
             } catch (e) { img = ''; }
         }
-        this._menuCoverBin.style =
-            `width: 64px; height: 64px; min-width: 64px; min-height: 64px; ` +
-            `border-radius: 8px; background-size: contain; ${img}`;
+        this._menuCoverBin.style = img;
         this._menuCoverIcon.visible = !img;
     }
 
@@ -429,7 +476,7 @@ class YtmIndicator extends PanelMenu.Button {
             x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER,
         });
         this._menuCoverBin = new St.Bin({
-            child: this._menuCoverIcon, style: 'margin-right: 10px;',
+            child: this._menuCoverIcon, style_class: 'ytm-cover',
         });
         top.add_child(this._menuCoverBin);
         const texts = new St.BoxLayout({
@@ -444,96 +491,93 @@ class YtmIndicator extends PanelMenu.Button {
         this._menuArtist.clutter_text.ellipsize = Pango.EllipsizeMode.END;
         texts.add_child(this._menuTitle);
         texts.add_child(this._menuArtist);
-        top.add_child(texts);
-        const expand = this._menuIconButton('pan-down-symbolic', () => {
+        const openPopup = () => {
             if (this.menu.isOpen)
                 this.menu.toggle();
             this._doAction('open-popup');
-        }, 'ytm-flat-btn', 18);
-        expand.btn.set_style('margin-left: 8px;');
+        };
+        // só clicável sem faixa ("Busque e toque"); ver _render
+        this._menuTextBtn = new St.Button({
+            style_class: 'ytm-text-btn', child: texts, x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+            accessible_name: 'Buscar música',
+        });
+        this._menuTextBtn.connect('clicked', openPopup);
+        top.add_child(this._menuTextBtn);
+        const like = this._menuIconButton('Curtir', 'emblem-favorite-symbolic',
+            () => this._toggleLike(), 'ytm-flat-btn', 18);
+        this._likeBtn = like.btn;
+        this._likeBtn.set_style('margin-left: 8px;');
+        top.add_child(this._likeBtn);
+        const expand = this._menuIconButton('Abrir player completo',
+            'pan-down-symbolic', openPopup, 'ytm-flat-btn', 18);
+        expand.btn.set_style('margin-left: 4px;');
         top.add_child(expand.btn);
         box.add_child(top);
 
-        const times = new St.BoxLayout({style: 'margin-top: 10px;'});
+        this._seek = this._makeSlider('Posição da faixa',
+            ratio => {
+                const len = this._props.Metadata?.['mpris:length'] ?? 0;
+                this._menuTime.text = this._fmtUs(ratio * len);
+            },
+            ratio => this._seekTo(ratio));
+        this._seek.actor.set_style('margin-top: 10px;');
+        box.add_child(this._seek.actor);
+
+        this._menuTimes = new St.BoxLayout({style: 'margin-top: 4px;'});
         this._menuTime = new St.Label({text: '0:00', style_class: 'ytm-time', x_expand: true});
         this._menuDur = new St.Label({text: '0:00', style_class: 'ytm-time'});
-        times.add_child(this._menuTime);
-        times.add_child(this._menuDur);
-        box.add_child(times);
-
-        this._seekFill = new St.Bin({style_class: 'ytm-seek-fill', width: 0, height: 4});
-        this._seekTrack = new St.Bin({
-            style_class: 'ytm-seek-track', width: 300, height: 4, reactive: true,
-            child: this._seekFill, style: 'margin-top: 4px;',
-        });
-        let lastSeek = -1;
-        this._attachBarDrag(this._seekTrack, (ratio) => {
-            this._seekFill.set_width(Math.round(ratio * 300));
-            if (Math.abs(ratio - lastSeek) >= 0.01) {
-                lastSeek = ratio;
-                this._seekTo(ratio);
-            }
-        });
-        box.add_child(this._seekTrack);
+        this._menuTimes.add_child(this._menuTime);
+        this._menuTimes.add_child(this._menuDur);
+        box.add_child(this._menuTimes);
 
         const controls = new St.BoxLayout({
-            x_align: Clutter.ActorAlign.CENTER, style: 'margin-top: 10px;',
+            x_align: Clutter.ActorAlign.CENTER,
+            style: 'margin-top: 8px; spacing: 12px;',
         });
-        const shuffle = this._menuIconButton('media-playlist-shuffle-symbolic', () => {
+        const shuffle = this._menuIconButton('Aleatório', 'media-playlist-shuffle-symbolic', () => {
             this._setProp('Shuffle',
                 GLib.Variant.new_boolean(!(this._props.Shuffle ?? false)));
         });
         this._shuffleBtn = shuffle.btn;
-        const prev = this._menuIconButton('media-skip-backward-symbolic',
+        const prev = this._menuIconButton('Faixa anterior', 'media-skip-backward-symbolic',
             () => this._call('Previous'));
-        const play = this._menuIconButton('media-playback-start-symbolic',
+        const play = this._menuIconButton('Tocar', 'media-playback-start-symbolic',
             () => this._call('PlayPause'), 'ytm-menu-btn ytm-play-btn', 24);
+        this._menuPlayBtn = play.btn;
         this._menuPlayIcon = play.icon;
-        const next = this._menuIconButton('media-skip-forward-symbolic',
+        const next = this._menuIconButton('Próxima faixa', 'media-skip-forward-symbolic',
             () => this._call('Next'));
-        const repeat = this._menuIconButton('media-playlist-repeat-symbolic', () => {
+        const repeat = this._menuIconButton('Repetir', 'media-playlist-repeat-symbolic', () => {
             const cur = this._props.LoopStatus ?? 'None';
             const nxt = cur === 'None' ? 'Playlist' : cur === 'Playlist' ? 'Track' : 'None';
             this._setProp('LoopStatus', GLib.Variant.new_string(nxt));
         });
         this._repeatBtn = repeat.btn;
         this._repeatIcon = repeat.icon;
-        const like = this._menuIconButton('emblem-favorite-symbolic',
-            () => this._toggleLike());
-        this._likeBtn = like.btn;
-        for (const b of [prev, play, next, repeat, like])
-            b.btn.set_style('margin-left: 8px;');
+        this._prevBtn = prev.btn;
+        this._nextBtn = next.btn;
         controls.add_child(shuffle.btn);
         controls.add_child(prev.btn);
         controls.add_child(play.btn);
         controls.add_child(next.btn);
         controls.add_child(repeat.btn);
-        controls.add_child(like.btn);
         box.add_child(controls);
 
-        const volRow = new St.BoxLayout({style: 'margin-top: 10px;'});
-        this._volIcon = new St.Icon({
-            icon_name: 'audio-volume-medium-symbolic', icon_size: 18,
+        const volRow = new St.BoxLayout({style: 'margin-top: 10px; spacing: 8px;'});
+        const mute = this._menuIconButton('Silenciar', 'audio-volume-medium-symbolic',
+            () => this._toggleMute(), 'ytm-flat-btn ytm-vol-btn', 18);
+        this._muteBtn = mute.btn;
+        this._volIcon = mute.icon;
+        volRow.add_child(this._muteBtn);
+        this._vol = this._makeSlider('Volume',
+            ratio => { this._volLabel.text = `${Math.round(ratio * 100)}%`; },
+            ratio => this._applyVolume(ratio));
+        volRow.add_child(this._vol.actor);
+        this._volLabel = new St.Label({
+            text: '0%', style_class: 'ytm-vol-label',
             y_align: Clutter.ActorAlign.CENTER,
-            style: 'color: rgba(255, 255, 255, 0.65);',
         });
-        volRow.add_child(this._volIcon);
-        this._volFill = new St.Bin({style_class: 'ytm-seek-fill', width: 0, height: 4});
-        this._volTrack = new St.Bin({
-            style_class: 'ytm-seek-track', width: 214, height: 4, reactive: true,
-            child: this._volFill,
-            style: 'margin-left: 8px;',
-            y_align: Clutter.ActorAlign.CENTER,
-        });
-        this._attachBarDrag(this._volTrack, (ratio, final) => {
-            this._volFill.set_width(Math.round(ratio * 214));
-            this._volLabel.text = `${Math.round(ratio * 100)}%`;
-            if (final)
-                this._applyVolume(ratio);
-        });
-        volRow.add_child(this._volTrack);
-        this._volLabel = new St.Label({text: '0%', style_class: 'ytm-vol-label'});
-        this._volLabel.set_style('margin-left: 8px;');
         volRow.add_child(this._volLabel);
         box.add_child(volRow);
 
@@ -933,12 +977,22 @@ class YtmIndicator extends PanelMenu.Button {
             this._setMenuCover(hasTrack ? artUrl : '');
             this._menuPlayIcon.icon_name = status === 'Playing'
                 ? 'media-playback-pause-symbolic' : 'media-playback-start-symbolic';
+            this._menuPlayBtn.accessible_name = status === 'Playing' ? 'Pausar' : 'Tocar';
             const len = meta['mpris:length'] ?? 0;
             const pos = this._props.Position ?? 0;
-            this._menuTime.text = this._fmtUs(pos);
             this._menuDur.text = this._fmtUs(len);
             const ratio = len > 0 ? Math.min(1, Math.max(0, pos / len)) : 0;
-            this._seekFill.set_width(Math.round(ratio * 300));
+            if (this._seek.sync(ratio))
+                this._menuTime.text = this._fmtUs(pos);
+
+            this._menuTextBtn.reactive = !hasTrack;
+            this._menuTextBtn.can_focus = !hasTrack;
+            const canSeek = hasTrack && len > 0 && this._props.CanSeek !== false;
+            this._setEnabled(this._seek.slider, canSeek);
+            this._menuTimes.opacity = canSeek ? 255 : 102;
+            this._setEnabled(this._prevBtn, this._props.CanGoPrevious ?? hasTrack);
+            this._setEnabled(this._nextBtn, this._props.CanGoNext ?? hasTrack);
+            this._setEnabled(this._menuPlayBtn, this._props.CanPlay ?? hasTrack);
 
             this._setToggle(this._shuffleBtn, !!this._props.Shuffle);
             const loop = this._props.LoopStatus ?? 'None';
@@ -948,16 +1002,19 @@ class YtmIndicator extends PanelMenu.Button {
             this._setToggle(this._repeatBtn, loop !== 'None');
 
             const vol = this._props.Volume ?? 0;
-            this._volFill.set_width(
-                Math.round(Math.min(1, Math.max(0, vol)) * 214));
-            this._volLabel.text = `${Math.round(vol * 100)}%`;
+            if (this._vol.sync(vol))
+                this._volLabel.text = `${Math.round(vol * 100)}%`;
+            this._muteBtn.accessible_name = vol <= 0 ? 'Restaurar som' : 'Silenciar';
             this._volIcon.icon_name = vol <= 0 ? 'audio-volume-muted-symbolic'
                 : vol < 0.34 ? 'audio-volume-low-symbolic'
                 : vol < 0.67 ? 'audio-volume-medium-symbolic'
                 : 'audio-volume-high-symbolic';
 
             // curtir não existe no MPRIS: estado vem do IPC, só na troca de faixa
-            const vid = (meta['xesam:url'] ?? '').match(/[?&]v=([\w-]{11})/)?.[1] ?? null;
+            // (o daemon publica o id em mpris:trackid, não em xesam:url)
+            const vid = (meta['mpris:trackid'] ?? '')
+                .match(/^\/dev\/yan\/ytmtray\/([\w-]{11})$/)?.[1] ?? null;
+            this._setEnabled(this._likeBtn, hasTrack && !!vid);
             if (vid !== this._likedFor) {
                 this._likedFor = vid;
                 this._liked = false;
