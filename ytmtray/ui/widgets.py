@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import os
+import re
+
 from gi.repository import Gdk, GLib, Gtk, Pango
 
+from ..storage import DiskCoverCache
 from .common import _click, _fmt, _square_cover
 
 
@@ -24,6 +28,7 @@ def make_scrolled(child: Gtk.Widget) -> Gtk.ScrolledWindow:
 
 
 def clear_listbox(listbox: Gtk.ListBox):
+    listbox.remove_css_class("status-list")
     while (child := listbox.get_first_child()) is not None:
         listbox.remove(child)
 
@@ -40,16 +45,74 @@ def show_loading(listbox: Gtk.ListBox):
     listbox.append(row)
 
 
-def show_empty(listbox: Gtk.ListBox, text: str):
+def status_box(icon: str, title: str, text: str = "", button=None) -> Gtk.Box:
+    """Tela sem itens: ícone, título, instrução e, se houver, a ação principal."""
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+    box.set_valign(Gtk.Align.CENTER)
+    for side, value in (("top", 12), ("bottom", 12), ("start", 24), ("end", 24)):
+        getattr(box, f"set_margin_{side}")(value)
+    image = Gtk.Image.new_from_icon_name(icon)
+    image.set_pixel_size(40)
+    image.set_margin_bottom(6)
+    image.add_css_class("dim")
+    box.append(image)
+    for content, css in ((title, "status-title"), (text, "dim")):
+        if not content:
+            continue
+        lab = Gtk.Label(label=content)
+        lab.add_css_class(css)
+        lab.set_wrap(True)
+        lab.set_wrap_mode(Pango.WrapMode.WORD_CHAR)
+        lab.set_justify(Gtk.Justification.CENTER)
+        box.append(lab)
+    if button is not None:
+        button.set_halign(Gtk.Align.CENTER)
+        button.set_margin_top(8)
+        box.append(button)
+    return box
+
+
+def show_empty(listbox: Gtk.ListBox, title: str, text: str = "",
+               icon: str = "audio-x-generic-symbolic"):
+    listbox.add_css_class("status-list")
     row = Gtk.ListBoxRow()
-    lab = Gtk.Label(label=text)
-    lab.add_css_class("dim")
-    lab.set_wrap(True)
-    lab.set_justify(Gtk.Justification.CENTER)
-    for side, value in (("top", 14), ("bottom", 14)):
-        getattr(lab, f"set_margin_{side}")(value)
-    row.set_child(lab)
+    row.set_activatable(False)
+    row.set_focusable(False)
+    box = status_box(icon, title, text)
+    # a lista não estica a linha: aproxima do centro da área
+    box.set_margin_top(64)
+    row.set_child(box)
     listbox.append(row)
+
+
+def _song_covers() -> DiskCoverCache:
+    return DiskCoverCache(
+        os.path.join(GLib.get_user_cache_dir(), "ytmtray", "search-covers"),
+        "ss-*.img",
+        1024,
+    )
+
+
+def _song_cover_key(track) -> str:
+    return f"ss-{re.sub(r'[^A-Za-z0-9_-]', '_', track.video_id)}.img"
+
+
+def load_song_cover(row) -> bool:
+    """Capa da faixa da linha a partir do disco; `False` se só houver na rede."""
+    data = _song_covers().load(_song_cover_key(row._track))
+    return bool(data) and row.set_cover_data(data)
+
+
+def fetch_song_cover(backend, row):
+    """Baixa a capa; descarta se a linha já mostrar outra faixa (ListView recicla)."""
+    track = row._track
+
+    def ready(data):
+        if data and row._track is track and row.set_cover_data(data):
+            _song_covers().store(_song_cover_key(track), data)
+
+    if track.thumbnail:
+        backend.fetch_bytes(track.thumbnail, ready)
 
 
 class CoverImage(Gtk.Overlay):
@@ -159,6 +222,13 @@ def _menu_show(pop):
         w._menu_build(pop)
 
 
+def _hover_clicked(btn, action):
+    """Chama a ação com a faixa que a linha mostra agora, sem capturar a linha."""
+    row = btn.get_ancestor(TrackRow)
+    if row is not None and row._track is not None:
+        action(row._track)
+
+
 class TrackRow(Gtk.Box):
     """Linha padrão de música usada em Busca, Detalhe, Playlists e Fila.
 
@@ -172,7 +242,6 @@ class TrackRow(Gtk.Box):
         *,
         playing: bool = False,
         on_play=None,
-        actions: list[tuple[str, str, object]] | None = None,
         hover_action: tuple[str, str, object] | None = None,
         menu_widget: Gtk.Widget | None = None,
         menu_builder=None,
@@ -186,6 +255,7 @@ class TrackRow(Gtk.Box):
         self.add_css_class("track-row")
 
         self._track = None
+        self.cover_track = None  # faixa cuja capa já foi pedida (lista reciclada)
         self._on_play = None
         self._menu_builder = menu_builder
         self._menu_track = None
@@ -240,7 +310,7 @@ class TrackRow(Gtk.Box):
             btn.set_tooltip_text(tip)
             btn.set_halign(Gtk.Align.CENTER)
             btn.set_valign(Gtk.Align.CENTER)
-            btn.connect("clicked", lambda *_: cb())
+            btn.connect("clicked", _hover_clicked, cb)
             swap = Gtk.Overlay()
             swap.add_css_class("row-swap")
             swap.set_size_request(44, -1)
@@ -248,11 +318,6 @@ class TrackRow(Gtk.Box):
             swap.add_overlay(btn)
             swap.set_measure_overlay(btn, True)
             self.append(swap)
-
-        self._actions_box = Gtk.Box(spacing=0)
-        self._actions_box.add_css_class("row-actions")
-        self._actions_box.set_valign(Gtk.Align.CENTER)
-        self.append(self._actions_box)
 
         if menu_widget is not None:
             menu_widget.set_valign(Gtk.Align.CENTER)
@@ -279,7 +344,7 @@ class TrackRow(Gtk.Box):
         # na ListView quem ativa (clique e Enter) é a própria lista
         if clickable:
             _click(self, self._activate)
-        self.set_track(track, playing=playing, on_play=on_play, actions=actions)
+        self.set_track(track, playing=playing, on_play=on_play)
 
     def _activate(self):
         if self._on_play is not None:
@@ -325,30 +390,18 @@ class TrackRow(Gtk.Box):
         self._title.remove_css_class("playing-title")
         self._title.add_css_class("playing-title" if playing else "song-title")
 
-    def set_actions(self, actions):
-        while (child := self._actions_box.get_first_child()) is not None:
-            self._actions_box.remove(child)
-        for icon, tip, cb in actions or []:
-            btn = Gtk.Button.new_from_icon_name(icon)
-            btn.add_css_class("flat")
-            btn.set_tooltip_text(tip)
-            btn.connect("clicked", lambda *_, fn=cb: fn())
-            self._actions_box.append(btn)
-        # vazia, ainda somaria o espaçamento da linha
-        self._actions_box.set_visible(bool(actions))
-
-    def set_track(self, track, *, playing: bool = False, on_play=None, actions=None):
+    def set_track(self, track, *, playing: bool = False, on_play=None):
+        if track is not self._track and self._cover is not None:
+            self._cover.clear()
+            self.cover_track = None
         self._track = track
         self._on_play = on_play
         self.set_playing(playing)
-        self.set_actions(actions)
         if track is None:
             self._title.set_text("")
             self._sub.set_visible(False)
             self._dur.set_visible(False)
             self._menu_track = None
-            if self._cover is not None:
-                self._cover.clear()
             return
         self._title.set_text(track.title)
         sub_text = track.artist or track.album
@@ -368,7 +421,9 @@ class CollectionRow(Gtk.Box):
         subtitle: str = "",
         icon_name: str = "audio-x-generic-symbolic",
         on_click=None,
+        on_play=None,
         on_shuffle=None,
+        arrow: bool = False,
     ):
         super().__init__(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
         self._on_click = on_click
@@ -401,13 +456,25 @@ class CollectionRow(Gtk.Box):
 
         self.append(texts)
 
-        if on_shuffle is not None:
-            shuf = Gtk.Button.new_from_icon_name("media-playlist-shuffle-symbolic")
-            shuf.add_css_class("flat")
-            shuf.set_tooltip_text("Embaralhar")
-            shuf.set_valign(Gtk.Align.CENTER)
-            shuf.connect("clicked", lambda *_: on_shuffle())
-            self.append(shuf)
+        for icon, tip, cb in (
+            ("media-playback-start-symbolic", "Tocar", on_play),
+            ("media-playlist-shuffle-symbolic", "Embaralhar", on_shuffle),
+        ):
+            if cb is None:
+                continue
+            btn = Gtk.Button.new_from_icon_name(icon)
+            btn.add_css_class("flat")
+            btn.set_tooltip_text(tip)
+            btn.set_valign(Gtk.Align.CENTER)
+            btn.connect("clicked", lambda *_, fn=cb: fn())
+            self.append(btn)
+
+        if arrow:
+            # a linha abre outra página, não toca
+            image = Gtk.Image.new_from_icon_name("go-next-symbolic")
+            image.add_css_class("dim")
+            image.set_margin_end(8)
+            self.append(image)
 
         if on_click is not None:
             _click(self, self._activate)
@@ -450,8 +517,7 @@ class DetailHeader(Gtk.Box):
 
         self.append(texts)
 
-        play = Gtk.Button.new_from_icon_name("media-playback-start-symbolic")
-        play.add_css_class("flat")
+        play = Gtk.Button(label="Tocar")
         play.set_tooltip_text("Tocar tudo")
         play.set_valign(Gtk.Align.CENTER)
         play.connect("clicked", lambda *_: on_play())

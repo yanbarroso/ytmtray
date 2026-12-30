@@ -2,7 +2,6 @@
 
 import os
 import sys
-import time
 import unittest
 from unittest import mock
 
@@ -45,8 +44,8 @@ class UiWidgetsTest(unittest.TestCase):
             popup = Popup(None, b)
             popup.set_expanded(True, tab="library", animate=False)
             popup.tab("library").open_playlist({"id": "PL1", "title": "Grande"})
-            popup.tab("library").detail.sort.set_selected(1)          # Título
-            popup.tab("library").detail.desc_btn.set_active(True)     # Decrescente
+            popup.tab("library").detail.sort_checks["title"].set_active(True)
+            popup.tab("library").detail.invert_check.set_active(True)
             titles = [
                 popup.tab("library").detail.store.get_item(i).track.title
                 for i in range(popup.tab("library").detail.store.get_n_items())
@@ -60,7 +59,7 @@ class UiWidgetsTest(unittest.TestCase):
         self.assertEqual(popup.tab("library").detail.view[0].title, "Faixa 249")
         # terminou de carregar: não fica "N de total" (total da API conta faixas
         # indisponíveis, então o número final pode ser menor)
-        self.assertEqual(popup.tab("library").detail.header.get_subtitle(), "250 músicas")
+        self.assertEqual(popup.tab("library").detail.header.get_subtitle(), "250 faixas")
 
     def test_detalhe_carrega_tudo_sozinho_e_filtra(self):
         import gi
@@ -95,7 +94,7 @@ class UiWidgetsTest(unittest.TestCase):
 
             self.assertEqual(offsets, [0, 100, 200])
             self.assertEqual(popup.tab("library").detail.store.get_n_items(), 250)
-            self.assertEqual(popup.tab("library").detail.header.get_subtitle(), "250 músicas")
+            self.assertEqual(popup.tab("library").detail.header.get_subtitle(), "250 faixas")
 
             # busca é local: filtra sem chamar a API de novo
             popup.tab("library").detail.track_filter.set_text("Faixa 24")
@@ -148,7 +147,7 @@ class UiWidgetsTest(unittest.TestCase):
                 popup.tab("search").search_detail_pages.get_visible_child_name(), "playlist")
             self.assertEqual(popup.tab("search").search_detail.store.get_n_items(), 250)
             self.assertEqual(
-                popup.tab("search").search_detail.header.get_subtitle(), "250 músicas")
+                popup.tab("search").search_detail.header.get_subtitle(), "250 faixas")
             self.assertEqual([p for p, _ in offsets], ["PL9"] * 3)
             # instância própria, separada da aba Playlists
             popup.tab("library")
@@ -478,41 +477,40 @@ class UiWidgetsTest(unittest.TestCase):
         self.assertIn("Descer", acoes(2))
 
 
-class PlayerErrorTest(unittest.TestCase):
-    def _barra(self):
-        import gi
+class AvisoTest(unittest.TestCase):
+    def setUp(self):
+        _gtk_or_skip(self)
+        import tempfile
 
-        gi.require_version("Gtk", "4.0")
-        from gi.repository import Gtk
+        from ytmtray.ui import Popup
 
-        if not Gtk.init_check():
-            self.skipTest("sem display gráfico")
-        from ytmtray.ui.player import PlayerBar
-
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
         b = Backend()
+        b.check_auth = lambda _cb: None
         b.queue = [Track("v", "Rape Me", "Nirvana")]
         b.index = 0
-        return PlayerBar(
-            b,
-            on_open_tab=lambda *_: None,
-        )
+        self.b = b
+        self.popup = Popup(None, b, state_file=os.path.join(tmp.name, "s.json"))
 
-    def test_erro_amigavel_aparece_e_volta_ao_artista(self):
-        bar = self._barra()
-        bar.show_error("Não consegui tocar esta faixa")
-        self.assertEqual(bar.artist_lbl.get_text(), "Não consegui tocar esta faixa")
-        bar._tick()
-        self.assertEqual(bar.artist_lbl.get_text(), "Não consegui tocar esta faixa")
-        bar._error_ts = time.monotonic() - 6
-        bar._tick()
-        self.assertEqual(bar.artist_lbl.get_text(), "Nirvana")
+    def test_erro_vira_aviso_e_nao_ocupa_o_artista(self):
+        self.b.emit("error", "Não consegui tocar esta faixa")
+        self.assertEqual(self.popup._toast_text, "Não consegui tocar esta faixa")
+        self.popup.player_bar._tick()
+        self.assertEqual(self.popup.player_bar.artist_lbl.get_text(), "Nirvana")
 
     def test_show_error_sanitiza_excecao_crua(self):
-        bar = self._barra()
-        bar.show_error("resolve: RuntimeError")
-        texto = bar.artist_lbl.get_text()
-        self.assertNotIn("RuntimeError", texto)
-        self.assertIn("Não consegui", texto)
+        self.popup.show_error("resolve: RuntimeError")
+        self.assertNotIn("RuntimeError", self.popup._toast_text)
+        self.assertIn("Não consegui", self.popup._toast_text)
+
+    def test_aviso_novo_substitui_o_anterior(self):
+        self.popup.show_error("falhou")
+        antigo = self.popup._toast
+        antigo.dismiss = mock.Mock()
+        self.popup.show_message("Adicionada à playlist")
+        antigo.dismiss.assert_called_once_with()
+        self.assertIsNot(self.popup._toast, antigo)
 
 
 class PollingTest(unittest.TestCase):

@@ -133,11 +133,11 @@ class PopupBugsTest(unittest.TestCase):
         return out
 
     def test_busca_vazia_orienta_ao_abrir_e_ao_limpar(self):
-        self.assertEqual(self._textos(self.search.search_list), ["Digite para buscar"])
+        self.assertEqual(self._textos(self.search.search_list)[0], "O que você quer ouvir?")
         self.search._query = "x"
         self.search._set_results(self.tracks)
         self.search._on_search_changed(self.search.search_entry)
-        self.assertEqual(self._textos(self.search.search_list), ["Digite para buscar"])
+        self.assertEqual(self._textos(self.search.search_list)[0], "O que você quer ouvir?")
 
     def test_destaque_segue_a_faixa_atual_na_busca(self):
         self.b.queue, self.b.index = list(self.tracks), 0
@@ -266,6 +266,136 @@ class PopupBugsTest(unittest.TestCase):
         self.assertEqual([_fmt(59), _fmt(3599), _fmt(4500)], ["0:59", "59:59", "1:15:00"])
         self.assertEqual([_plural(1, "música"), _plural("1", "música"), _plural(2, "faixa")],
                          ["1 música", "1 música", "2 faixas"])
+
+    # ---------- buscar, menu, playlists e login ----------
+
+    def _botoes(self, widget):
+        out = [widget] if isinstance(widget, Gtk.Button) else []
+        child = widget.get_first_child()
+        while child is not None:
+            out += self._botoes(child)
+            child = child.get_next_sibling()
+        return out
+
+    def _clica(self, widget, texto):
+        for btn in self._botoes(widget):
+            if texto in self._textos(btn):
+                btn.emit("clicked")
+                return
+        self.fail(f"sem botão {texto!r}: {self._textos(widget)}")
+
+    def _com_playlists(self, auth=True):
+        library = self.popup.tab("library")
+        self.b.auth = auth
+        self.b.playlists_cached = lambda: []
+        self.b.refresh_playlists = lambda _done: None
+        library.playlists = [("Estrada", "P1", "2"), ("Treino", "P2", "3")]
+        return library
+
+    def test_sem_resultado_repete_o_termo(self):
+        self.search._query = "zzz"
+        self.search._set_results([])
+        textos = self._textos(self.search.search_list)
+        self.assertEqual(textos[0], 'Nada encontrado para "zzz"')
+        self.assertIn("filtro", textos[1])
+
+    def test_adicionar_a_playlist_no_mesmo_menu(self):
+        self._com_playlists()
+        self.b.add_to_playlist = mock.Mock()
+        pop = mock.Mock()
+        corpo = self.search.track_menu_body(self.tracks[0], pop)
+        self._clica(corpo, "Adicionar à playlist")
+        self.assertEqual(corpo.get_visible_child_name(), "playlists")
+        self._clica(corpo.get_visible_child(), "Treino")
+        pid, vid, done = self.b.add_to_playlist.call_args.args
+        self.assertEqual((pid, vid), ("P2", "v0"))
+        done(True)
+        self.assertEqual(self.popup._toast_text, "Adicionada à playlist")
+        done(False)
+        self.assertIn("Não consegui", self.popup._toast_text)
+
+    def test_menu_sem_login_avisa_mesmo_com_lista_salva(self):
+        self._com_playlists(auth=False)
+        corpo = self.search.track_menu_body(self.tracks[0], mock.Mock())
+        self._clica(corpo, "Adicionar à playlist (sem login)")
+        self.assertIn("Sem login", self.popup._toast_text)
+
+    def test_sem_login_e_sem_lista_mostra_tela_unica(self):
+        library = self.popup.tab("library")
+        self.b.playlists_cached = lambda: []
+        library.show_auth((False, "sem /x/browser.json"))
+        self.assertEqual(library.playlist_stack.get_visible_child_name(), "auth")
+        self.assertFalse(library.auth_banner.get_visible())
+        # o motivo técnico fica só na dica
+        self.assertNotIn("browser.json", " ".join(self._textos(library.auth_page)))
+        self.b.refresh_playlists = lambda _done: None
+        library.show_auth((True, ""))
+        self.assertEqual(library.playlist_stack.get_visible_child_name(), "list")
+
+    def test_sem_login_com_lista_salva_mantem_a_lista(self):
+        library = self.popup.tab("library")
+        library._pl_hidden = False
+        self.b.prefetch_playlist = lambda *_a, **_k: None
+        self.b.playlists_cached = lambda: [{"id": "P1", "title": "Estrada", "count": 1}]
+        library.show_auth((False, "expirou"))
+        self.assertEqual(library.playlist_stack.get_visible_child_name(), "list")
+        self.assertTrue(library.auth_banner.get_visible())
+        self.assertEqual(self._textos(library.playlist_list), ["Estrada", "1 faixa"])
+
+    def test_tocar_e_embaralhar_na_linha_da_playlist(self):
+        library = self.popup.tab("library")
+        library._on_play = mock.Mock()
+        self.b.playlist_cached_tracks = lambda _pid: self.tracks
+        library.play({"id": "P1"})
+        library.shuffle({"id": "P1"})
+        self.assertEqual(library._on_play.call_args_list,
+                         [mock.call(self.tracks, False), mock.call(self.tracks, True)])
+
+    def test_ordem_e_inversao_num_menu_so(self):
+        detail = self.popup.tab("library").detail
+        detail._tracks = [Track("b", "B"), Track("a", "A"), Track("c", "C")]
+        detail.sort_checks["title"].set_active(True)
+        self.assertEqual([t.title for t in detail.view], ["A", "B", "C"])
+        detail.invert_check.set_active(True)
+        self.assertEqual([t.title for t in detail.view], ["C", "B", "A"])
+        self.assertEqual(detail.sort_btn.get_tooltip_text(), "Ordem: Título (invertida)")
+
+    def test_capa_atrasada_nao_entra_na_linha_reciclada(self):
+        from ytmtray.ui import widgets
+
+        pedidos = []
+        self.b.fetch_bytes = lambda _url, cb: pedidos.append(cb)
+        a, b = (Track(v, v, thumbnail=f"http://x/{v}") for v in ("ca", "cb"))
+        row = widgets.TrackRow(a, cover_size=40)
+        row.set_cover_data = mock.Mock(return_value=False)
+        widgets.fetch_song_cover(self.b, row)
+        row.set_track(b)
+        pedidos[0](b"capa de a")
+        row.set_cover_data.assert_not_called()
+
+    def test_linha_fora_da_tela_nao_baixa_capa(self):
+        detail = self.popup.tab("library").detail
+        self.b.fetch_bytes = mock.Mock()
+        row = mock.Mock(_track=self.tracks[0], cover_track=None)
+        row.get_mapped.return_value = False
+        cell = mock.Mock()
+        cell.get_first_child.return_value = row
+        cell.get_next_sibling.return_value = None
+        detail.list_view = mock.Mock()
+        detail.list_view.get_first_child.return_value = cell
+        detail._load_covers()
+        self.b.fetch_bytes.assert_not_called()
+        self.assertIsNone(row.cover_track)
+
+    def test_acao_do_hover_usa_a_faixa_que_a_linha_mostra(self):
+        from ytmtray.ui import widgets
+
+        acao = mock.Mock()
+        row = widgets.TrackRow(
+            self.tracks[0], hover_action=("list-add-symbolic", "Adicionar à fila", acao))
+        row.set_track(self.tracks[1])
+        self._botoes(row)[0].emit("clicked")
+        acao.assert_called_once_with(self.tracks[1])
 
 
 class PlayerHeaderTest(unittest.TestCase):

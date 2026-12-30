@@ -203,10 +203,9 @@ class QueueTab(Gtk.Box):
             track,
             playing=(i == current),
             on_play=lambda i=i: self.backend.set_queue(self.backend.queue, i),
-            actions=[],
             hover_action=(
                 "user-trash-symbolic", "Remover da fila",
-                lambda i=i: self.backend.remove(i)),
+                lambda _track, i=i: self.backend.remove(i)),
             queue_items=lambda i=i: self._menu_items(i),
             cover=True,
         )
@@ -270,7 +269,8 @@ class QueueTab(Gtk.Box):
             if hasattr(self, "queue_footer"):
                 self.queue_footer.set_text("Fila vazia")
             self._top.set_visible(False)
-            show_empty(self.queue_list, "Fila vazia")
+            show_empty(
+                self.queue_list, "Fila vazia", "Toque algo em Buscar ou Playlists")
             return
         for i, track in enumerate(queue):
             self._rows.append(self._add_row(i, track, current))

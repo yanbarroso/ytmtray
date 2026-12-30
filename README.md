@@ -118,7 +118,7 @@ Cole os *request headers* de uma requisição autenticada do `music.youtube.com`
 finalize com Ctrl+D.
 
 Depois de gerar o arquivo, reinicie o app. O app valida o login no início
-(menu da conta); cookies velhos mostram o motivo na aba Playlists e disparam
+(menu da conta); cookies velhos mostram um aviso na aba Playlists (motivo na dica) e disparam
 uma notificação. Contas sem playlists na biblioteca continuam válidas.
 
 Sem login, busca e reprodução continuam funcionando.
