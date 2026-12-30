@@ -15,14 +15,14 @@ def _pub(g):
     return GLib.idle_add(g)
 
 
-def start(backend: Backend, app=None) -> threading.Thread:
+def start(backend: Backend, app=None, on_quit=None) -> threading.Thread:
     """Sobe o servidor MPRIS numa thread com asyncio própria."""
-    thread = threading.Thread(target=_run, args=(backend, app), daemon=True)
+    thread = threading.Thread(target=_run, args=(backend, app, on_quit), daemon=True)
     thread.start()
     return thread
 
 
-def build_adapter(backend: Backend, app=None):
+def build_adapter(backend: Backend, app=None, on_quit=None):
     """Adapter MPRIS sobre o cache do backend (instanciável nos testes)."""
     from mpris_server import PlayerAdapter, PlayState
     from mpris_server.mpris.metadata import MetadataEntries
@@ -33,7 +33,7 @@ def build_adapter(backend: Backend, app=None):
             return True
 
         def quit(self):
-            _pub(app.quit if app else lambda: None)
+            _pub(on_quit or (app.quit if app else lambda: None))
 
         def can_fullscreen(self):
             return False
@@ -177,7 +177,7 @@ def build_adapter(backend: Backend, app=None):
     return Adapter()
 
 
-def _run(backend: Backend, app=None):
+def _run(backend: Backend, app=None, on_quit=None):
     try:
         import mpris_server  # noqa: F401
     except Exception as exc:
@@ -187,7 +187,7 @@ def _run(backend: Backend, app=None):
     from mpris_server import EventAdapter, Server
 
     try:
-        server = Server("ytmtray", adapter=build_adapter(backend, app))
+        server = Server("ytmtray", adapter=build_adapter(backend, app, on_quit))
         events = EventAdapter(root=server.root, player=server.player)
         server.set_event_adapter(events)
         loop = asyncio.new_event_loop()

@@ -79,10 +79,16 @@ Atualizar depois: `.venv/bin/pip install -U yt-dlp`.
 ## 4. Rodar
 
 ```bash
-./run.sh            # abre o popup
-./run.sh            # segunda chamada apenas alterna (instância única)
+./run.sh            # assegura o daemon e abre o popup
+./run.sh            # segunda chamada apenas alterna o popup aberto
 ./run.sh --play "taylor swift wildest dreams"   # smoke test: toca o 1º resultado
+./run.sh --daemon   # só o daemon (backend + mpv + MPRIS, sem janela)
+./run.sh --hidden   # assegura o daemon em segundo plano e sai
 ```
+
+O daemon fica sem janela (não aparece no dock) e segura Backend, mpv e
+MPRIS; o popup é um processo separado, criado sob demanda e encerrado ao
+fechar/esconder, que fala com o daemon por um socket Unix.
 
 ## 5. Login (playlists / biblioteca)
 
@@ -217,6 +223,8 @@ ytmtray/
     ytm.py       busca, playlists, paginação e cache de sessão
     streams.py   yt-dlp em subprocesso, cache TTL e singleflight
     mixer.py     volume do stream no PipeWire (Gvc)
+    ipc.py       protocolo JSON/socket entre daemon e popup
+    remote.py    RemoteBackend (fachada IPC usada pelo popup)
   storage.py   escrita atômica, cache de capas e caminhos de configuração
   ui/          popup GTK4/libadwaita
     popup.py     janela, CSS, Revealer, atalhos, state.json
@@ -230,7 +238,7 @@ ytmtray/
   tray.py      ícone StatusNotifierItem (trayer)
   mpris.py     MPRIS (teclas de mídia, widget do GNOME)
   auth.py      gera browser.json
-  main.py      Adw.Application (instância única, tema, --play)
+  main.py      daemon (--daemon) e Gtk.Application do popup (--popup)
 run.sh         launcher (venv)
 ```
 

@@ -65,10 +65,20 @@ class AuthArgsTest(unittest.TestCase):
         self.assertIsNone(_cookie_header([C(".google.com", "__Secure-3PAPISID", "x")]))
 
     def test_split_args(self):
-        args, query, hidden = _split_args(["app", "--hidden", "--play", "x", "-v"])
+        args, query, hidden, daemon, popup = _split_args(
+            ["app", "--hidden", "--play", "x", "-v"]
+        )
         self.assertEqual(args, ["app", "-v"])
         self.assertEqual(query, "x")
         self.assertTrue(hidden)
+        self.assertFalse(daemon)
+        self.assertFalse(popup)
+        args, _q, _h, daemon, popup = _split_args(
+            ["app", "--daemon", "--popup", "--hidden"]
+        )
+        self.assertEqual(args, ["app"])
+        self.assertTrue(daemon)
+        self.assertTrue(popup)
 
     def test_auto_mostra_motivo_da_falha_no_stdout(self):
         from contextlib import redirect_stdout

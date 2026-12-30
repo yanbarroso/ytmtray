@@ -62,6 +62,7 @@ class Popup(Gtk.Window):
         self._tabs = {}
         self._restored = False
         self._auth_checked = False
+        self._on_hide = None
         self._load_state()
 
         self._setup_layer()
@@ -546,6 +547,8 @@ class Popup(Gtk.Window):
         self.hide()
         if self._layer:
             self._layer.set_keyboard_mode(self, self._layer.KeyboardMode.NONE)
+        if self._on_hide is not None:
+            self._on_hide()
 
     def toggle(self):
         if self.get_visible():
