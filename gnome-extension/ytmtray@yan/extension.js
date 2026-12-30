@@ -24,6 +24,11 @@ const POPUP_W = 360;
 // base do painel + 6px: é o vão que o BoxPointer do shell deixa nos popups
 // (Yaru: -boxpointer-gap 4px + -arrow-rise do menu); 4px ficava 2px alto
 const POPUP_GAP = 6;
+const REPEAT_NAMES = {
+    None: 'Repetir: desligado',
+    Playlist: 'Repetir: fila',
+    Track: 'Repetir: esta faixa',
+};
 const PANEL_POSITIONS = ['left', 'center', 'right'];
 const ICON_TYPES = ['album-art', 'playing-status', 'app-icon', 'none'];
 const CLICK_ACTIONS = ['open-popup', 'play-pause', 'next-track', 'previous-track',
@@ -32,7 +37,13 @@ const CLICK_ACTIONS = ['open-popup', 'play-pause', 'next-track', 'previous-track
 const YtmIndicator = GObject.registerClass(
 class YtmIndicator extends PanelMenu.Button {
     _init(settings, extension) {
-        super._init(0.0, 'ytmtray', false);
+        // o menu se prende à borda do item que não se move quando o título muda;
+        // preso ao centro, ele pulava de lugar a cada troca de faixa
+        const side = settings
+            ? PANEL_POSITIONS[settings.get_enum('panel-position')] : 'left';
+        super._init(side === 'right' ? 1.0 : 0.0, 'ytmtray', false);
+        if (side !== 'center')
+            this.menu.setSourceAlignment(side === 'right' ? 1.0 : 0.0);
         this._settings = settings || null;
         this._extension = extension || null;
 
@@ -552,6 +563,8 @@ class YtmIndicator extends PanelMenu.Button {
             const cur = this._props.LoopStatus ?? 'None';
             const nxt = cur === 'None' ? 'Playlist' : cur === 'Playlist' ? 'Track' : 'None';
             this._setProp('LoopStatus', GLib.Variant.new_string(nxt));
+            // o 1º clique repete a fila, não a faixa: diz qual modo ficou
+            this._showRepeatOsd(nxt);
         });
         this._repeatBtn = repeat.btn;
         this._repeatIcon = repeat.icon;
@@ -589,6 +602,8 @@ class YtmIndicator extends PanelMenu.Button {
             if (this._destroyed)
                 return;
             if (open) {
+                // só um dos dois aberto: o popup encerra e reabre limpo
+                this._findPopupWindow()?.delete(global.get_current_time());
                 this._poll();
                 if (!this._seekTimer) {
                     this._seekTimer = GLib.timeout_add(
@@ -776,6 +791,17 @@ class YtmIndicator extends PanelMenu.Button {
         }
     }
 
+    _showRepeatOsd(loop) {
+        const name = loop === 'Track'
+            ? 'media-playlist-repeat-song-symbolic' : 'media-playlist-repeat-symbolic';
+        try {
+            Main.osdWindowManager.showAll(
+                new Gio.ThemedIcon({name}), REPEAT_NAMES[loop], null, null);
+        } catch (e) {
+            console.error(`[ytmtray-ext] osd falhou: ${e.message}`);
+        }
+    }
+
     _activateApp() {
         if (this._destroyed)
             return;
@@ -847,6 +873,11 @@ class YtmIndicator extends PanelMenu.Button {
     }
 
     _prepareAndPlace(win) {
+        // com o compacto aberto o popup nunca recebe foco e não fecha sozinho
+        if (this.menu.isOpen) {
+            this.menu.close();
+            win.activate(global.get_current_time());
+        }
         if (!this._placeEnabled())
             return;
         const actor = win?.get_compositor_private();
@@ -1000,6 +1031,7 @@ class YtmIndicator extends PanelMenu.Button {
                 ? 'media-playlist-repeat-song-symbolic'
                 : 'media-playlist-repeat-symbolic';
             this._setToggle(this._repeatBtn, loop !== 'None');
+            this._repeatBtn.accessible_name = REPEAT_NAMES[loop] ?? 'Repetir';
 
             const vol = this._props.Volume ?? 0;
             if (this._vol.sync(vol))
