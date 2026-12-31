@@ -30,9 +30,9 @@ const PANEL_XML = `<node><interface name="${PANEL}">
 const PRELOAD_WAIT_MS = 5000;
 const POPUP_W = 360;
 // centro da setinha do popup: distância da borda direita e do topo da janela
-// (margem 10 e botão de 34 no GTK; margem 10 e metade da capa de 48)
+// (margem 10 e botão de 34 no GTK; margem 10, metade da capa de 48 e 1 de borda)
 const ARROW_RIGHT = 28;
-const ARROW_TOP = 34;
+const ARROW_TOP = 35;
 // base do painel + 6px: é o vão que o BoxPointer do shell deixa nos popups
 // (Yaru: -boxpointer-gap 4px + -arrow-rise do menu); 4px ficava 2px alto
 const POPUP_GAP = 6;
@@ -422,7 +422,7 @@ class YtmIndicator extends PanelMenu.Button {
         this._plToken++;
         this._plBox.visible = false;
         this._plList.destroy_all_children();
-        this._setToggle(this._moreBtn, false);
+        this._moreBtn.remove_style_class_name('ytm-open');
     }
 
     _openPlaylists(vid) {
@@ -430,7 +430,7 @@ class YtmIndicator extends PanelMenu.Button {
         this._plFor = vid;
         const token = ++this._plToken;
         this._plBox.visible = true;
-        this._setToggle(this._moreBtn, true);
+        this._moreBtn.add_style_class_name('ytm-open');
         this._plMessage('Carregando…');
         this._ipcCall('playlists_cached', [], (items, err) => {
             if (this._destroyed || token !== this._plToken)
@@ -604,7 +604,7 @@ class YtmIndicator extends PanelMenu.Button {
         const section = new PopupMenu.PopupMenuSection();
         const box = new St.BoxLayout({
             // com a capa de 48px, repete o cabeçalho do popup: a setinha não se move
-            vertical: true, style: 'width: 340px; margin: 3px 3px 4px 3px;',
+            vertical: true, style: 'width: 340px; margin: 4px 3px;',
         });
 
         const top = new St.BoxLayout({});
@@ -647,19 +647,19 @@ class YtmIndicator extends PanelMenu.Button {
         this._menuTextBtn.connect('clicked', openPopup);
         top.add_child(this._menuTextBtn);
         const like = this._menuIconButton('Curtir', 'emblem-favorite-symbolic',
-            () => this._toggleLike(), 'ytm-flat-btn', 18);
+            () => this._toggleLike(), 'ytm-flat-btn ytm-head-btn ytm-like-btn', 16);
         this._likeBtn = like.btn;
         this._likeBtn.set_style('margin-left: 8px;');
         top.add_child(this._likeBtn);
         const more = this._menuIconButton('Adicionar à playlist', 'view-more-symbolic',
-            () => this._togglePlaylists(), 'ytm-flat-btn', 18);
+            () => this._togglePlaylists(), 'ytm-flat-btn ytm-head-btn', 16);
         this._moreBtn = more.btn;
-        this._moreBtn.set_style('margin-left: 4px;');
+        this._moreBtn.set_style('margin-left: 2px;');
         top.add_child(this._moreBtn);
         const expand = this._menuIconButton('Abrir player completo',
-            'pan-down-symbolic', openPopup, 'ytm-flat-btn', 16);
+            'pan-down-symbolic', openPopup, 'ytm-flat-btn ytm-head-btn', 16);
         this._expandIcon = expand.icon;
-        expand.btn.set_style('margin-left: 4px; margin-right: 2px;');
+        expand.btn.set_style('margin-left: 2px; margin-right: 1px;');
         top.add_child(expand.btn);
         box.add_child(top);
 

@@ -130,6 +130,41 @@
   background-color: rgba(233, 84, 32, 0.44);
 }
 
+/* coração, ⋯ e setinha: iguais aos do popup GTK (botão circular plano do tema),
+   para nada mudar ao trocar de modo. Depois de .ytm-on para vencer a cascata */
+.ytm-head-btn {
+  width: 34px;
+  height: 34px;
+  border-radius: 17px;
+  color: rgba(255, 255, 255, 0.96);
+}
+
+.ytm-head-btn:hover {
+  background-color: rgba(255, 255, 255, 0.065);
+}
+
+.ytm-head-btn:active,
+.ytm-head-btn.ytm-open {
+  background-color: rgba(255, 255, 255, 0.15);
+}
+
+.ytm-like-btn {
+  color: rgba(255, 255, 255, 0.53);
+}
+
+.ytm-like-btn:hover {
+  background-color: rgba(255, 255, 255, 0.036);
+}
+
+.ytm-like-btn.ytm-on {
+  background-color: rgba(237, 117, 75, 0.10);
+  color: #ed754b;
+}
+
+.ytm-like-btn.ytm-on:hover {
+  background-color: rgba(237, 117, 75, 0.125);
+}
+
 .ytm-play-btn {
   width: 48px;
   height: 48px;
