@@ -12,7 +12,7 @@ from .widgets import CoverImage
 
 
 class PlayerBar(Gtk.Box):
-    """Topo do popup: capa, título e controles; embaixo, o progresso.
+    """Topo do popup: capa, título e ações da faixa; embaixo, controles e progresso.
 
     Aleatório e repetir moram na Fila; o volume, no menu compacto e no scroll
     do painel. Recebe o backend e callbacks explícitos; todo o estado do player
@@ -20,13 +20,12 @@ class PlayerBar(Gtk.Box):
     """
 
     def __init__(self, backend, *, on_open_tab, on_track_menu=None,
-                 on_error=None):
+                 on_error=None, on_compact=None):
         super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.backend = backend
         self._on_open_tab = on_open_tab
         self._on_track_menu = on_track_menu
         self._on_error = on_error or (lambda _msg: None)
-        self._track_pop = Gtk.Popover() if on_track_menu else None
         self._cover_for = None
         self._progress_vid = None
         self._seeking = False
@@ -75,31 +74,52 @@ class PlayerBar(Gtk.Box):
         self.next_btn = Gtk.Button.new_from_icon_name("media-skip-forward-symbolic")
         self.next_btn.set_tooltip_text("Próxima")
         self.next_btn.connect("clicked", lambda *_: self.backend.next())
+        # mesmo menu ⋯ das linhas, sempre à mão para a faixa atual
+        self.more_btn = Gtk.MenuButton()
+        self.more_btn.set_icon_name("view-more-symbolic")
+        self.more_btn.set_tooltip_text("Mais opções")
+        self._track_pop = Gtk.Popover()
+        self._track_pop.connect("show", self._build_track_menu)
+        # o botão direito aponta para o clique; o botão ⋯, para ele mesmo
+        self._track_pop.connect("closed", lambda p: p.set_pointing_to(None))
+        self.more_btn.set_popover(self._track_pop)
+        self.more_btn.set_visible(on_track_menu is not None)
+        # só com a extensão do painel no ar (ver Popup._watch_panel)
+        self.compact_btn = Gtk.Button.new_from_icon_name("pan-up-symbolic")
+        self.compact_btn.set_tooltip_text("Voltar ao player compacto")
+        self.compact_btn.set_visible(False)
+        if on_compact is not None:
+            self.compact_btn.connect("clicked", lambda *_: on_compact())
+
+        actions = Gtk.Box(spacing=2)
         controls = Gtk.Box(spacing=2)
-        for btn in (self.like_btn, self.prev_btn, self.play_btn, self.next_btn):
+        for btn, box in (
+            (self.like_btn, actions), (self.more_btn, actions),
+            (self.compact_btn, actions), (self.prev_btn, controls),
+            (self.play_btn, controls), (self.next_btn, controls),
+        ):
             btn.add_css_class("circular")
             btn.set_valign(Gtk.Align.CENTER)
-            btn.set_sensitive(False)
+            btn.set_sensitive(btn is self.compact_btn)
             if btn is self.play_btn:
                 btn.set_size_request(38, 38)
             else:
                 btn.add_css_class("flat")
                 btn.set_size_request(32, 32)
-            controls.append(btn)
-        top.append(controls)
+            box.append(btn)
+        top.append(actions)
 
         self.append(top)
 
         # botão direito na capa/título: menu da faixa atual (mesmo ⋯ das linhas)
-        if self._track_pop is not None:
-            self._track_pop.set_parent(top)
+        if on_track_menu is not None:
             for w in (self.cover, texts):
                 gesture = Gtk.GestureClick()
                 gesture.set_button(3)
                 gesture.connect("pressed", self._on_track_secondary)
                 w.add_controller(gesture)
 
-        # tempo atual, barra e duração na mesma linha
+        # controles, tempo atual, barra e duração na mesma linha
         seek = Gtk.Box(spacing=6)
         self.time_lbl = Gtk.Label(label="0:00")
         self.dur_lbl = Gtk.Label(label="0:00")
@@ -121,17 +141,21 @@ class PlayerBar(Gtk.Box):
         presses.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
         presses.connect("event", self._on_seek_event)
         self.progress.add_controller(presses)
+        seek.append(controls)
         seek.append(self.time_lbl)
         seek.append(self.progress)
         seek.append(self.dur_lbl)
         self.append(seek)
 
-    def _on_track_secondary(self, gesture, _n, x, y):
+    def _build_track_menu(self, pop):
         track = self.backend.current
-        if track is None or self._on_track_menu is None:
+        if track is not None and self._on_track_menu is not None:
+            pop.set_child(self._on_track_menu(track, pop))
+
+    def _on_track_secondary(self, gesture, _n, x, y):
+        if self.backend.current is None:
             return
         pop = self._track_pop
-        pop.set_child(self._on_track_menu(track, pop))
         # popup_at_pointer não existe neste binding: aponta via retângulo
         parent = pop.get_parent()
         origin = gesture.get_widget()
@@ -167,7 +191,8 @@ class PlayerBar(Gtk.Box):
     def _tick(self):
         b = self.backend
         track = b.current
-        for btn in (self.like_btn, self.prev_btn, self.play_btn, self.next_btn):
+        for btn in (self.like_btn, self.more_btn, self.prev_btn,
+                    self.play_btn, self.next_btn):
             btn.set_sensitive(track is not None)
         if track:
             self.title_lbl.set_text(track.title)

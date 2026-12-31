@@ -26,6 +26,10 @@ from .playlists import PlaylistsTab  # noqa: E402
 from .queue import QueueTab  # noqa: E402
 from .search import SearchTab  # noqa: E402
 
+# player compacto: a extensão do painel publica este serviço
+PANEL_NAME = "dev.yan.ytmtray.Panel"
+PANEL_PATH = "/dev/yan/ytmtray/Panel"
+
 # schema/settings do Blur my Shell (raiz e componente "applications")
 BMS_SCHEMA = "org.gnome.shell.extensions.blur-my-shell.applications"
 BMS_ROOT_SCHEMA = "org.gnome.shell.extensions.blur-my-shell"
@@ -140,6 +144,7 @@ class Popup(Gtk.Window):
         # raio do blur casar com o card em telas fracionárias
         self.connect("map", lambda *_: self._apply_blur_shell())
         self._setup_keys()
+        self._watch_panel()
 
         backend.connect("queue-changed", lambda *_: self._on_queue_changed())
         backend.connect("error", lambda _b, msg: self.show_error(msg))
@@ -215,8 +220,33 @@ class Popup(Gtk.Window):
             on_track_menu=lambda track, pop:
                 self.tab("search").track_menu_body(track, pop),
             on_error=self.show_error,
+            on_compact=self._show_compact,
         )
         return self.player_bar
+
+    # ---------- player compacto ----------
+
+    def _watch_panel(self):
+        """A setinha só aparece se houver compacto para onde voltar."""
+        def available(on):
+            self.player_bar.compact_btn.set_visible(on)
+
+        Gio.bus_watch_name(
+            Gio.BusType.SESSION, PANEL_NAME, Gio.BusNameWatcherFlags.NONE,
+            lambda *_: available(True), lambda *_: available(False))
+
+    def _show_compact(self):
+        """Pede o compacto à extensão; ao abrir, ele mesmo fecha este popup."""
+        def done(conn, res):
+            try:
+                conn.call_finish(res)
+            except GLib.Error as exc:
+                print(f"ytmtray: compacto: {exc.message}", file=sys.stderr)
+                self.show_error("Não consegui abrir o player compacto")
+
+        Gio.bus_get_sync(Gio.BusType.SESSION).call(
+            PANEL_NAME, PANEL_PATH, PANEL_NAME, "ShowCompact", None, None,
+            Gio.DBusCallFlags.NO_AUTO_START, 2000, None, done)
 
     # ---------- avisos ----------
 

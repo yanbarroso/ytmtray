@@ -5,7 +5,9 @@ Player leve de YouTube Music para Ubuntu/GNOME: ícone na bandeja, popup compact
 
 O popup abre sempre com as abas. No topo, o player: capa 48px, título/artista,
 curtir/anterior/play/próxima e a barra de progresso entre os tempos. O seek é
-enviado ao soltar a barra. O volume fica no menu compacto da extensão. Abaixo, as abas: Buscar com debounce, chips de filtro e view de
+enviado ao soltar a barra. O volume fica no menu compacto da extensão. A setinha
+volta para esse menu, e o `⋯` ao lado do coração adiciona a faixa a uma
+playlist nos dois modos. Abaixo, as abas: Buscar com debounce, chips de filtro e view de
 detalhe (tocar tudo/embaralhar); Fila com aleatório, repetir, limpar, posição e
 duração total, drag and drop e ações no menu ⋯; Playlists
 com login verificado. Conteúdo de cada aba é construído só na primeira

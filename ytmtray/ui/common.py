@@ -14,7 +14,7 @@ from gi.repository import GdkPixbuf, Gtk
 
 from ..backend import CONFIG_DIR
 
-POPUP_W, POPUP_H = 360, 560
+POPUP_W, POPUP_H = 360, 574
 # raio único do card (px lógicos): usado no CSS e convertido pro BMS em popup.py
 POPUP_RADIUS = 16
 STATE_FILE = os.path.join(CONFIG_DIR, "state.json")

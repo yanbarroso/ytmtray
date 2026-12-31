@@ -20,6 +20,12 @@ const PLAYER_PATH = '/org/mpris/MediaPlayer2';
 const PLAYER_IFACE = 'org.mpris.MediaPlayer2.Player';
 const APP = 'dev.yan.ytmtray';
 const APP_PATH = '/dev/yan/ytmtray';
+// o popup chama este serviço para voltar ao compacto
+const PANEL = 'dev.yan.ytmtray.Panel';
+const PANEL_PATH = '/dev/yan/ytmtray/Panel';
+const PANEL_XML = `<node><interface name="${PANEL}">
+  <method name="ShowCompact"/>
+</interface></node>`;
 const POPUP_W = 360;
 // base do painel + 6px: é o vão que o BoxPointer do shell deixa nos popups
 // (Yaru: -boxpointer-gap 4px + -arrow-rise do menu); 4px ficava 2px alto
@@ -69,6 +75,8 @@ class YtmIndicator extends PanelMenu.Button {
         this._volBeforeMute = 0;
         this._likedFor = null;
         this._liked = false;
+        this._plFor = null;
+        this._plToken = 0;
 
         this._box = new St.BoxLayout({
             style_class: 'panel-status-indicators-box',
@@ -285,16 +293,20 @@ class YtmIndicator extends PanelMenu.Button {
             });
     }
 
-    // IPC do daemon só p/ curtir (MPRIS não expõe liked): 1 chamada = 1 conexão
-    _ipcCall(method, args, cb) {
+    // IPC do daemon p/ curtir e playlists (o MPRIS não tem): 1 chamada = 1 conexão
+    _ipcCall(method, args, cb, timeoutMs = 5000) {
         const path = GLib.build_filenamev(
             [GLib.get_user_runtime_dir(), 'ytmtray.sock']);
         const client = new Gio.SocketClient({family: Gio.SocketFamily.UNIX});
         client.connect_async(new Gio.UnixSocketAddress({path}), null, (src, res) => {
             let conn = null;
-            try { conn = src.connect_finish(res); } catch (e) { return; }
+            try { conn = src.connect_finish(res); } catch (e) {
+                cb(null, e.message);
+                return;
+            }
             const out = conn.get_output_stream();
-            const input = conn.get_input_stream();
+            // só o DataInputStream lê por linha; sem ele toda resposta se perdia
+            const input = new Gio.DataInputStream({base_stream: conn.get_input_stream()});
             let done = false;
             const finish = (result, error) => {
                 if (done)
@@ -303,7 +315,7 @@ class YtmIndicator extends PanelMenu.Button {
                 try { conn.close(null); } catch (e) {}
                 cb(result, error);
             };
-            GLib.timeout_add(GLib.PRIORITY_DEFAULT, 5000, () => {
+            GLib.timeout_add(GLib.PRIORITY_DEFAULT, timeoutMs, () => {
                 finish(null, 'timeout');
                 return GLib.SOURCE_REMOVE;
             });
@@ -360,11 +372,95 @@ class YtmIndicator extends PanelMenu.Button {
         this._liked = wanted;
         this._applyLikeStyle();
         this._ipcCall('set_like', [vid, wanted], (res, err) => {
-            if ((err || res === false) && this._likedFor === vid) {
+            if (!this._destroyed && (err || res === false) && this._likedFor === vid) {
                 this._liked = !wanted;
                 this._applyLikeStyle();
             }
         });
+    }
+
+    // ---------- adicionar à playlist ----------
+
+    _togglePlaylists() {
+        if (this._plFor)
+            this._closePlaylists();
+        else if (this._likedFor)
+            this._openPlaylists(this._likedFor);
+    }
+
+    _closePlaylists() {
+        this._plFor = null;
+        this._plToken++;
+        this._plBox.visible = false;
+        this._plList.destroy_all_children();
+        this._setToggle(this._moreBtn, false);
+    }
+
+    _openPlaylists(vid) {
+        // guarda a faixa: trocar de música fecha a lista (ver _render)
+        this._plFor = vid;
+        const token = ++this._plToken;
+        this._plBox.visible = true;
+        this._setToggle(this._moreBtn, true);
+        this._plMessage('Carregando…');
+        this._ipcCall('playlists_cached', [], (items, err) => {
+            if (this._destroyed || token !== this._plToken)
+                return;
+            // curtidas não aceita adicionar: é o botão do coração
+            const list = (Array.isArray(items) ? items : [])
+                .filter(p => p?.id && p.id !== 'LM' && !p.liked);
+            if (err || !list.length) {
+                this._plMessage(err ? 'Não consegui carregar as playlists'
+                    : 'Nenhuma playlist. Veja a aba Playlists do player completo.');
+                return;
+            }
+            this._plList.destroy_all_children();
+            for (const p of list) {
+                const label = new St.Label({
+                    text: p.title || '?',
+                    x_expand: true, x_align: Clutter.ActorAlign.START,
+                });
+                label.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+                const btn = new St.Button({
+                    style_class: 'ytm-pl-item', child: label,
+                    accessible_name: p.title || '?', can_focus: true, x_expand: true,
+                });
+                btn.connect('clicked', () => this._addToPlaylist(p, vid));
+                btn.connect('key-focus-in', () => this._revealPlaylist(btn));
+                this._plList.add_child(btn);
+            }
+        });
+    }
+
+    _plMessage(text) {
+        this._plList.destroy_all_children();
+        const label = new St.Label({text, style_class: 'ytm-pl-message'});
+        label.clutter_text.line_wrap = true;
+        this._plList.add_child(label);
+    }
+
+    // Tab até um item fora da área visível rola a lista
+    _revealPlaylist(btn) {
+        const adj = this._plScroll.vadjustment;
+        const {y1, y2} = btn.get_allocation_box();
+        if (y1 < adj.value)
+            adj.value = y1;
+        else if (y2 > adj.value + adj.page_size)
+            adj.value = y2 - adj.page_size;
+    }
+
+    _addToPlaylist(playlist, vid) {
+        this._closePlaylists();
+        this._moreBtn.grab_key_focus();
+        this._ipcCall('add_to_playlist', [playlist.id, vid], (res, err) => {
+            if (this._destroyed)
+                return;
+            const ok = !err && res;
+            this._showMessageOsd(
+                ok ? 'object-select-symbolic' : 'dialog-warning-symbolic',
+                ok ? `Adicionada a ${playlist.title}`
+                    : 'Não consegui adicionar à playlist (login?)');
+        }, 20000);
     }
 
     // Slider nativo: onPreview roda a cada mudança do usuário, onCommit só ao concluir
@@ -520,6 +616,11 @@ class YtmIndicator extends PanelMenu.Button {
         this._likeBtn = like.btn;
         this._likeBtn.set_style('margin-left: 8px;');
         top.add_child(this._likeBtn);
+        const more = this._menuIconButton('Adicionar à playlist', 'view-more-symbolic',
+            () => this._togglePlaylists(), 'ytm-flat-btn', 18);
+        this._moreBtn = more.btn;
+        this._moreBtn.set_style('margin-left: 4px;');
+        top.add_child(this._moreBtn);
         const expand = this._menuIconButton('Abrir player completo',
             'pan-down-symbolic', openPopup, 'ytm-flat-btn', 18);
         expand.btn.set_style('margin-left: 4px;');
@@ -594,6 +695,22 @@ class YtmIndicator extends PanelMenu.Button {
         volRow.add_child(this._volLabel);
         box.add_child(volRow);
 
+        // ⋯: aparece embaixo, sem empurrar os controles
+        this._plBox = new St.BoxLayout({
+            vertical: true, visible: false, style_class: 'ytm-pl-box',
+        });
+        this._plBox.add_child(new St.Label({
+            text: 'Adicionar à playlist', style_class: 'ytm-pl-title',
+        }));
+        this._plList = new St.BoxLayout({vertical: true, x_expand: true});
+        this._plScroll = new St.ScrollView({
+            style_class: 'ytm-pl-scroll', child: this._plList,
+            hscrollbar_policy: St.PolicyType.NEVER,
+            vscrollbar_policy: St.PolicyType.AUTOMATIC,
+        });
+        this._plBox.add_child(this._plScroll);
+        box.add_child(this._plBox);
+
         section.actor.add_child(box);
         this.menu.addMenuItem(section);
 
@@ -612,9 +729,12 @@ class YtmIndicator extends PanelMenu.Button {
                             return GLib.SOURCE_CONTINUE;
                         });
                 }
-            } else if (this._seekTimer) {
-                GLib.source_remove(this._seekTimer);
-                this._seekTimer = 0;
+            } else {
+                this._closePlaylists();
+                if (this._seekTimer) {
+                    GLib.source_remove(this._seekTimer);
+                    this._seekTimer = 0;
+                }
             }
         });
     }
@@ -792,11 +912,15 @@ class YtmIndicator extends PanelMenu.Button {
     }
 
     _showRepeatOsd(loop) {
-        const name = loop === 'Track'
-            ? 'media-playlist-repeat-song-symbolic' : 'media-playlist-repeat-symbolic';
+        this._showMessageOsd(loop === 'Track'
+            ? 'media-playlist-repeat-song-symbolic' : 'media-playlist-repeat-symbolic',
+        REPEAT_NAMES[loop]);
+    }
+
+    _showMessageOsd(name, text) {
         try {
             Main.osdWindowManager.showAll(
-                new Gio.ThemedIcon({name}), REPEAT_NAMES[loop], null, null);
+                new Gio.ThemedIcon({name}), text, null, null);
         } catch (e) {
             console.error(`[ytmtray-ext] osd falhou: ${e.message}`);
         }
@@ -1047,6 +1171,9 @@ class YtmIndicator extends PanelMenu.Button {
             const vid = (meta['mpris:trackid'] ?? '')
                 .match(/^\/dev\/yan\/ytmtray\/([\w-]{11})$/)?.[1] ?? null;
             this._setEnabled(this._likeBtn, hasTrack && !!vid);
+            this._setEnabled(this._moreBtn, hasTrack && !!vid);
+            if (this._plFor && this._plFor !== vid)
+                this._closePlaylists();
             if (vid !== this._likedFor) {
                 this._likedFor = vid;
                 this._liked = false;
@@ -1127,6 +1254,13 @@ export default class YtmTrayExtension extends Extension {
     enable() {
         this._settings = this.getSettings();
         this._addIndicator();
+        // aqui, e não no indicador, que é recriado ao mudar de posição
+        this._service = Gio.DBusExportedObject.wrapJSObject(PANEL_XML, {
+            ShowCompact: () => this._indicator?.menu.open(),
+        });
+        this._service.export(Gio.DBus.session, PANEL_PATH);
+        this._ownerId = Gio.bus_own_name_on_connection(
+            Gio.DBus.session, PANEL, Gio.BusNameOwnerFlags.NONE, null, null);
         this._settingsChangedId = this._settings.connect('changed', (_s, key) => {
             if (key === 'panel-position' || key === 'panel-index' || key === '') {
                 this._addIndicator();
@@ -1145,6 +1279,12 @@ export default class YtmTrayExtension extends Extension {
     }
 
     disable() {
+        if (this._ownerId) {
+            Gio.bus_unown_name(this._ownerId);
+            this._ownerId = 0;
+        }
+        this._service?.unexport();
+        this._service = null;
         if (this._settings && this._settingsChangedId) {
             this._settings.disconnect(this._settingsChangedId);
             this._settingsChangedId = 0;
