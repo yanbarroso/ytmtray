@@ -79,6 +79,8 @@ class Popup(Gtk.Window):
         self._restored = False
         self._auth_checked = False
         self._on_hide = None
+        self._on_rest = None
+        self._to_compact = False
         self._was_active = False
         self._shown_mono = 0
         self._focus_id = 0
@@ -188,6 +190,11 @@ class Popup(Gtk.Window):
 
     def _on_close_request(self, *_args):
         """X do overview / Quit do dock encerram o app; Esc e toggle só escondem."""
+        if not self.get_visible():
+            return True  # pedido atrasado do compacto: já está descansando
+        if self._to_compact:
+            self.hide_popup()
+            return True
         app = self.get_application()
         if app is not None:
             app.quit()
@@ -241,10 +248,16 @@ class Popup(Gtk.Window):
         def done(conn, res):
             try:
                 conn.call_finish(res)
+                if self.get_visible():
+                    self.hide_popup()
             except GLib.Error as exc:
+                self._to_compact = False
                 print(f"ytmtray: compacto: {exc.message}", file=sys.stderr)
                 self.show_error("Não consegui abrir o player compacto")
 
+        # o compacto fecha esta janela por foco ou por pedido: nos dois casos ela
+        # só descansa, para expandir de novo sem esperar outro processo
+        self._to_compact = self._on_rest is not None
         Gio.bus_get_sync(Gio.BusType.SESSION).call(
             PANEL_NAME, PANEL_PATH, PANEL_NAME, "ShowCompact", None, None,
             Gio.DBusCallFlags.NO_AUTO_START, 2000, None, done)
@@ -710,7 +723,14 @@ class Popup(Gtk.Window):
         self.hide()
         if self._layer:
             self._layer.set_keyboard_mode(self, self._layer.KeyboardMode.NONE)
-        if self._on_hide is not None:
+        if self._to_compact:
+            self._to_compact = False
+            self._was_active = False
+            if self._shown_tab == "library":
+                self.tab("library").on_hidden()
+            self._prepared = True
+            self._on_rest()
+        elif self._on_hide is not None:
             self._on_hide()
 
     def toggle(self):

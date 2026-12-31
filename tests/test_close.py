@@ -14,6 +14,7 @@ class CloseRequestTest(unittest.TestCase):
 
         app = mock.Mock()
         fake = mock.Mock()
+        fake._to_compact = False
         fake.get_application.return_value = app
         self.assertTrue(Popup._on_close_request(fake))
         app.quit.assert_called_once_with()
@@ -22,6 +23,7 @@ class CloseRequestTest(unittest.TestCase):
         from ytmtray.ui.popup import Popup
 
         fake = mock.Mock()
+        fake._to_compact = False
         fake.get_application.return_value = None
         self.assertFalse(Popup._on_close_request(fake))
 
