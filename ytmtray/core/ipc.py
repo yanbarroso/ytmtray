@@ -133,8 +133,9 @@ class _Connection:
 
 
 class IpcServer:
-    def __init__(self, backend, path: str | None = None):
+    def __init__(self, backend, path: str | None = None, *, on_preload=None):
         self.backend = backend
+        self._on_preload = on_preload
         self.path = path or socket_path()
         self._sock: socket.socket | None = None
         self._accept_thread: threading.Thread | None = None
@@ -289,6 +290,9 @@ class IpcServer:
             elif method == "__set_auth__":
                 self.backend.auth = args[0]
                 self._send(conn, {"id": req_id, "result": encode(None)})
+            elif method == "__preload_popup__" and self._on_preload is not None:
+                self._on_preload()
+                self._send(conn, {"id": req_id, "result": None})
             elif method == "__get__":
                 nome = args[0]
                 if nome not in _GET_FIELDS:

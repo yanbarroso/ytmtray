@@ -83,6 +83,7 @@ class Popup(Gtk.Window):
         self._shown_mono = 0
         self._focus_id = 0
         self._toast_text = ""
+        self._prepared = False
         self._load_state()
         # app abre sempre expandido (abas); o compacto vive na extensão
         self._expanded = True
@@ -353,7 +354,8 @@ class Popup(Gtk.Window):
 
     def _on_tab_changed(self):
         name = self.stack.get_visible_child_name()
-        if name not in TABS:
+        # preparado e escondido: busca de playlists e fila ficam para o show
+        if name not in TABS or self._prepared:
             return
         if self._shown_tab == "library" and name != "library":
             self.tab("library").on_hidden()
@@ -624,6 +626,13 @@ class Popup(Gtk.Window):
             return True
         return False
 
+    def prepare(self):
+        """Adianta tudo que o clique esperaria, sem mostrar nem usar a rede."""
+        self._prepared = True
+        self._ensure_tabs()
+        self._restore_state()
+        self.realize()
+
     def show_popup(self):
         self._shown_mono = GLib.get_monotonic_time()
         if self._focus_id:
@@ -637,6 +646,9 @@ class Popup(Gtk.Window):
         # aplica estado/tamanho final ANTES do primeiro present() para não
         # redimensionar depois do map (o que fazia o Mutter recentralizar)
         self._restore_state()
+        if self._prepared:
+            self._prepared = False
+            self._on_tab_changed()
         self.present()
         if self._layer:
             self._layer.set_keyboard_mode(self, self._layer.KeyboardMode.ON_DEMAND)

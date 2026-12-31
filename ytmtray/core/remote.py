@@ -230,6 +230,18 @@ class RemoteBackend(GObject.Object):
 
     # ---------- drenagem no loop principal ----------
 
+    @property
+    def alive(self) -> bool:
+        return not self._client._closed
+
+    def set_idle(self, idle: bool):
+        """Popup escondido não precisa olhar as mensagens 60 vezes por segundo."""
+        if self._drain_id:
+            GLib.source_remove(self._drain_id)
+        self._drain_id = GLib.timeout_add(500 if idle else 16, self._drain)
+        if not idle:
+            self._drain()  # em dia antes de aparecer
+
     def _drain(self) -> bool:
         queue_changed = False
         for item in self._client.drain():
