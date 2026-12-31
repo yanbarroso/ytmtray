@@ -2,7 +2,6 @@
 
 import os
 import sys
-import time
 import unittest
 from unittest import mock
 
@@ -45,8 +44,8 @@ class UiWidgetsTest(unittest.TestCase):
             popup = Popup(None, b)
             popup.set_expanded(True, tab="library", animate=False)
             popup.tab("library").open_playlist({"id": "PL1", "title": "Grande"})
-            popup.tab("library").detail.sort.set_selected(1)          # Título
-            popup.tab("library").detail.desc_btn.set_active(True)     # Decrescente
+            popup.tab("library").detail.sort_checks["title"].set_active(True)
+            popup.tab("library").detail.invert_check.set_active(True)
             titles = [
                 popup.tab("library").detail.store.get_item(i).track.title
                 for i in range(popup.tab("library").detail.store.get_n_items())
@@ -60,7 +59,7 @@ class UiWidgetsTest(unittest.TestCase):
         self.assertEqual(popup.tab("library").detail.view[0].title, "Faixa 249")
         # terminou de carregar: não fica "N de total" (total da API conta faixas
         # indisponíveis, então o número final pode ser menor)
-        self.assertEqual(popup.tab("library").detail.header.get_subtitle(), "250 músicas")
+        self.assertEqual(popup.tab("library").detail.header.get_subtitle(), "250 faixas")
 
     def test_detalhe_carrega_tudo_sozinho_e_filtra(self):
         import gi
@@ -95,7 +94,7 @@ class UiWidgetsTest(unittest.TestCase):
 
             self.assertEqual(offsets, [0, 100, 200])
             self.assertEqual(popup.tab("library").detail.store.get_n_items(), 250)
-            self.assertEqual(popup.tab("library").detail.header.get_subtitle(), "250 músicas")
+            self.assertEqual(popup.tab("library").detail.header.get_subtitle(), "250 faixas")
 
             # busca é local: filtra sem chamar a API de novo
             popup.tab("library").detail.track_filter.set_text("Faixa 24")
@@ -148,7 +147,7 @@ class UiWidgetsTest(unittest.TestCase):
                 popup.tab("search").search_detail_pages.get_visible_child_name(), "playlist")
             self.assertEqual(popup.tab("search").search_detail.store.get_n_items(), 250)
             self.assertEqual(
-                popup.tab("search").search_detail.header.get_subtitle(), "250 músicas")
+                popup.tab("search").search_detail.header.get_subtitle(), "250 faixas")
             self.assertEqual([p for p, _ in offsets], ["PL9"] * 3)
             # instância própria, separada da aba Playlists
             popup.tab("library")
@@ -186,6 +185,7 @@ class UiWidgetsTest(unittest.TestCase):
         popup.tab("search")._results = [("Artista", "UC123", "http://x/capa.jpg")]
         popup.tab("search")._shown = 18
         popup.tab("search")._render_results()
+        _run_once(lambda done: GLib.timeout_add(200, lambda: (done(None), False)[-1]))
 
         row = popup.tab("search").search_list.get_first_child().get_child()
         self.assertIsNotNone(row.cover._pic.get_paintable())
@@ -228,6 +228,8 @@ class UiWidgetsTest(unittest.TestCase):
         popup.tab("search")._results = tracks
         popup.tab("search")._shown = 18
         popup.tab("search")._render_results()
+        # capa decodifica fora do caminho síncrono: roda o loop p/ aplicar
+        _run_once(lambda done: GLib.timeout_add(200, lambda: (done(None), False)[-1]))
 
         def capa_da_linha(row):
             out = []
@@ -257,6 +259,7 @@ class UiWidgetsTest(unittest.TestCase):
         b.index = 0
         popup.tab("queue")
         popup.tab("queue").refresh()
+        _run_once(lambda done: GLib.timeout_add(200, lambda: (done(None), False)[-1]))
         fila = popup.tab("queue").queue_list.get_first_child().get_child()
         capa_fila = capa_da_linha(fila)
         self.assertIsNotNone(capa_fila)
@@ -352,26 +355,17 @@ class UiWidgetsTest(unittest.TestCase):
         b = Backend()
         b.check_auth = lambda _cb: None
         popup = Popup(None, b)
-        # state.json do usuário pode abrir expandido: garante o estado recolhido
-        popup.set_expanded(False, animate=False)
         popup.player_bar.cover.set_bytes(png)
-
-        self.assertEqual(popup.player_bar.cover.measure(Gtk.Orientation.HORIZONTAL, -1).natural, 64)
-        self.assertEqual(popup.player_bar.cover.measure(Gtk.Orientation.VERTICAL, -1).natural, 64)
 
         popup.set_expanded(True, tab="search", animate=False)
         for tab in ("search", "queue", "library", "search"):
             popup._open_tab(tab)
             self.assertEqual(
-                popup.player_bar.cover.measure(Gtk.Orientation.HORIZONTAL, -1).natural, 40
+                popup.player_bar.cover.measure(Gtk.Orientation.HORIZONTAL, -1).natural, 48
             )
             self.assertEqual(
-                popup.player_bar.cover.measure(Gtk.Orientation.VERTICAL, -1).natural, 40
+                popup.player_bar.cover.measure(Gtk.Orientation.VERTICAL, -1).natural, 48
             )
-
-        popup.set_expanded(False, animate=False)
-        self.assertEqual(popup.player_bar.cover.measure(Gtk.Orientation.HORIZONTAL, -1).natural, 64)
-        self.assertEqual(popup.player_bar.cover.measure(Gtk.Orientation.VERTICAL, -1).natural, 64)
 
     def test_refresh_da_fila_nao_retem_geracoes_antigas(self):
         import gc
@@ -442,14 +436,8 @@ class UiWidgetsTest(unittest.TestCase):
         qt.refresh()
         rows = list(qt._rows)
 
-        def tips(row):
-            box = row.get_child()._actions_box
-            out = []
-            c = box.get_first_child()
-            while c:
-                out.append(c.get_tooltip_text())
-                c = c.get_next_sibling()
-            return out
+        def acoes(i):
+            return [label for label, _fn in qt._menu_items(i)]
 
         def drag_index(row):
             from gi.repository import Gdk
@@ -468,62 +456,61 @@ class UiWidgetsTest(unittest.TestCase):
                 src.emit("prepare", 0.0, 0.0)
             return seen[0]
 
-        self.assertIn("Tocar a seguir", tips(rows[1]))
-        self.assertNotIn("Tocar a seguir", tips(rows[0]))
-        # só a faixa atual mudou: reutiliza as linhas e troca só as ações
+        self.assertIn("Tocar a seguir", acoes(2))
+        self.assertNotIn("Tocar a seguir", acoes(0))
+        self.assertNotIn("Tocar a seguir", acoes(1))
+        # só a faixa atual mudou: reutiliza as linhas
         b.index = 2
         qt.refresh()
         self.assertEqual(qt._rows, rows)
         self.assertTrue(rows[2].get_child()._title.has_css_class("playing-title"))
         self.assertFalse(rows[0].get_child()._title.has_css_class("playing-title"))
-        self.assertIn("Tocar a seguir", tips(rows[0]))
-        self.assertNotIn("Tocar a seguir", tips(rows[2]))
+        self.assertIn("Tocar a seguir", acoes(0))
+        self.assertNotIn("Tocar a seguir", acoes(2))
+        self.assertNotIn("Descer", acoes(2))
         # prefixo igual: anexa só o sufixo, com índice de drag correto
         b.queue = tracks + [Track("v3", "t3")]
         qt.refresh()
         self.assertEqual(qt._rows[:3], rows)
         self.assertEqual(len(qt._rows), 4)
         self.assertEqual(drag_index(qt._rows[3]), "3")
-        self.assertIn("Descer", tips(rows[2]))
+        self.assertIn("Descer", acoes(2))
 
 
-class PlayerErrorTest(unittest.TestCase):
-    def _barra(self):
-        import gi
+class AvisoTest(unittest.TestCase):
+    def setUp(self):
+        _gtk_or_skip(self)
+        import tempfile
 
-        gi.require_version("Gtk", "4.0")
-        from gi.repository import Gtk
+        from ytmtray.ui import Popup
 
-        if not Gtk.init_check():
-            self.skipTest("sem display gráfico")
-        from ytmtray.ui.player import PlayerBar
-
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
         b = Backend()
+        b.check_auth = lambda _cb: None
         b.queue = [Track("v", "Rape Me", "Nirvana")]
         b.index = 0
-        return PlayerBar(
-            b,
-            on_open_tab=lambda *_: None,
-            on_toggle_expand=lambda: None,
-            on_state_changed=lambda: None,
-        )
+        self.b = b
+        self.popup = Popup(None, b, state_file=os.path.join(tmp.name, "s.json"))
 
-    def test_erro_amigavel_aparece_e_volta_ao_artista(self):
-        bar = self._barra()
-        bar.show_error("Não consegui tocar esta faixa")
-        self.assertEqual(bar.artist_lbl.get_text(), "Não consegui tocar esta faixa")
-        bar._tick()
-        self.assertEqual(bar.artist_lbl.get_text(), "Não consegui tocar esta faixa")
-        bar._error_ts = time.monotonic() - 6
-        bar._tick()
-        self.assertEqual(bar.artist_lbl.get_text(), "Nirvana")
+    def test_erro_vira_aviso_e_nao_ocupa_o_artista(self):
+        self.b.emit("error", "Não consegui tocar esta faixa")
+        self.assertEqual(self.popup._toast_text, "Não consegui tocar esta faixa")
+        self.popup.player_bar._tick()
+        self.assertEqual(self.popup.player_bar.artist_lbl.get_text(), "Nirvana")
 
     def test_show_error_sanitiza_excecao_crua(self):
-        bar = self._barra()
-        bar.show_error("resolve: RuntimeError")
-        texto = bar.artist_lbl.get_text()
-        self.assertNotIn("RuntimeError", texto)
-        self.assertIn("Não consegui", texto)
+        self.popup.show_error("resolve: RuntimeError")
+        self.assertNotIn("RuntimeError", self.popup._toast_text)
+        self.assertIn("Não consegui", self.popup._toast_text)
+
+    def test_aviso_novo_substitui_o_anterior(self):
+        self.popup.show_error("falhou")
+        antigo = self.popup._toast
+        antigo.dismiss = mock.Mock()
+        self.popup.show_message("Adicionada à playlist")
+        antigo.dismiss.assert_called_once_with()
+        self.assertIsNot(self.popup._toast, antigo)
 
 
 class PollingTest(unittest.TestCase):
@@ -584,3 +571,143 @@ class PopupStateTest(unittest.TestCase):
             b.check_auth = lambda _cb: None
             popup = Popup(None, b, state_file=state)
             self.assertEqual(popup._last_tab, "search")
+
+    def _popup_tmp(self, data):
+        import json
+        import tempfile
+
+        from ytmtray.ui import Popup
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        state = os.path.join(tmp.name, "state.json")
+        with open(state, "w", encoding="utf-8") as fh:
+            json.dump(data, fh)
+        b = Backend()
+        b.check_auth = lambda _cb: None
+        return Popup(None, b, state_file=state)
+
+    def test_app_abre_sempre_expandido(self):
+        _gtk_or_skip(self)
+        popup = self._popup_tmp({"expanded": False, "last_tab": "queue"})
+        self.assertTrue(popup._expanded)
+        self.assertEqual(popup._last_tab, "queue")
+        popup._restore_state()
+        self.assertTrue(popup.revealer.get_reveal_child())
+
+    def test_esc_esconde_direto(self):
+        _gtk_or_skip(self)
+        from gi.repository import Gdk
+
+        popup = self._popup_tmp({"last_tab": "search"})
+        popup._on_hide = mock.Mock()
+        self.assertTrue(popup._on_key(None, Gdk.KEY_Escape, 0, 0))
+        popup._on_hide.assert_called_once_with()
+
+
+def _gtk_or_skip(case):
+    import gi
+
+    gi.require_version("Gtk", "4.0")
+    from gi.repository import Gtk
+
+    if not Gtk.init_check():
+        case.skipTest("sem display gráfico")
+    return Gtk
+
+
+class SecondaryClickMenuTest(unittest.TestCase):
+    def test_botao_direito_na_linha_abre_menu_da_linha(self):
+        Gtk = _gtk_or_skip(self)
+        from ytmtray.ui.widgets import TrackRow
+
+        track = Track("v1", "Faixa", "Art")
+        row = TrackRow(track, menu_builder=lambda t, pop: Gtk.Box())
+        self.assertIsNotNone(row._pop)
+        pop = mock.Mock()
+        pop.get_parent.return_value = row
+        row._pop = pop
+        row._on_secondary_click(mock.Mock(), 1, 5, 5)
+        pop.popup.assert_called_once_with()
+
+    def test_botao_direito_sem_faixa_nao_abre_menu(self):
+        _gtk_or_skip(self)
+        from ytmtray.ui.widgets import TrackRow
+
+        row = TrackRow(menu_builder=lambda t, pop: None)
+        pop = mock.Mock()
+        row._pop = pop
+        row._on_secondary_click(mock.Mock(), 1, 0, 0)
+        pop.set_pointing_to.assert_not_called()
+        pop.popup.assert_not_called()
+
+    def test_botao_direito_no_player_abre_menu_da_faixa_atual(self):
+        _gtk_or_skip(self)
+        from ytmtray.ui.player import PlayerBar
+
+        track = Track("v1", "Tocando", "Art")
+        b = Backend()
+        b.queue = [track]
+        b.index = 0
+        seen = []
+
+        def menu_body(t, pop):
+            seen.append(t)
+            return mock.Mock()
+
+        bar = PlayerBar(
+            b,
+            on_open_tab=lambda *_: None,
+            on_track_menu=menu_body,
+        )
+        pop = mock.Mock()
+        pop.get_parent.return_value = bar
+        bar._track_pop = pop
+        gesture = mock.Mock()
+        gesture.get_widget.return_value = bar
+        bar._on_track_secondary(gesture, 1, 5, 5)
+        # o corpo nasce no "show" do popover, igual ao do botão ⋯
+        bar._build_track_menu(pop)
+        self.assertEqual(seen, [track])
+        pop.set_child.assert_called_once()
+        pop.popup.assert_called_once_with()
+
+    def test_botao_direito_no_player_sem_faixa_nao_abre(self):
+        _gtk_or_skip(self)
+        from ytmtray.ui.player import PlayerBar
+
+        b = Backend()
+        seen = []
+        bar = PlayerBar(
+            b,
+            on_open_tab=lambda *_: None,
+            on_track_menu=lambda t, pop: seen.append(t),
+        )
+        bar._track_pop = mock.Mock()
+        bar._on_track_secondary(mock.Mock(), 1, 0, 0)
+        self.assertEqual(seen, [])
+        bar._track_pop.popup.assert_not_called()
+
+
+class LazyQueueRefreshTest(unittest.TestCase):
+    def test_fila_so_constroi_ao_mostrar_a_aba(self):
+        _gtk_or_skip(self)
+        import tempfile
+
+        from ytmtray.ui import Popup
+
+        with tempfile.TemporaryDirectory() as d:
+            b = Backend()
+            b.check_auth = lambda _cb: None
+            b.queue = [Track(f"v{i}", f"F{i}", "Art") for i in range(3)]
+            b.index = 0
+            popup = Popup(None, b, state_file=os.path.join(d, "state.json"))
+            popup._ensure_tabs()
+            queue = popup._tabs["queue"]
+            # _ensure_tabs não paga mais o refresh da fila (caminho de abertura)
+            self.assertEqual(queue._rows, [])
+            popup.stack.set_visible_child_name("queue")
+            ctx = GLib.MainContext.default()
+            while ctx.pending():
+                ctx.iteration(False)
+            self.assertEqual(len(queue._rows), 3)

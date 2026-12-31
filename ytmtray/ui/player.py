@@ -1,56 +1,43 @@
-"""Player: capa, progresso, controles, volume e estado da faixa."""
+"""Player: capa, controles, progresso e estado da faixa."""
 
 from __future__ import annotations
 
 import os
-import re
-import time
 
 from gi.repository import Gdk, GLib, Gtk, Pango
 
 from ..storage import DiskCoverCache
-from .common import _click, _fmt
+from .common import _a11y_label, _click, _fmt
 from .widgets import CoverImage
-
-_TECH_ERROR = re.compile(r"\b\w*(?:error|exception)\b|traceback", re.IGNORECASE)
-_ERROR_FALLBACK = "Não consegui concluir a ação"
-
-
-def _friendly_error(msg: str) -> str:
-    """Evita vazar nome de exceção/traceback cru no subtítulo do player."""
-    msg = (msg or "").strip()
-    if not msg or _TECH_ERROR.search(msg):
-        return _ERROR_FALLBACK
-    return msg
 
 
 class PlayerBar(Gtk.Box):
-    """Topo do popup: capa, título, progresso, controles e volume.
+    """Topo do popup: capa, título e ações da faixa; embaixo, controles e progresso.
 
-    Recebe o backend e três callbacks explícitos; todo o estado do player
+    Aleatório e repetir moram na Fila; o volume, no menu compacto e no scroll
+    do painel. Recebe o backend e callbacks explícitos; todo o estado do player
     mora aqui (ver R9).
     """
 
-    def __init__(self, backend, *, on_open_tab, on_toggle_expand,
-                 on_state_changed):
-        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+    def __init__(self, backend, *, on_open_tab, on_track_menu=None,
+                 on_error=None, on_compact=None):
+        super().__init__(orientation=Gtk.Orientation.VERTICAL, spacing=6)
         self.backend = backend
         self._on_open_tab = on_open_tab
-        self._on_toggle_expand = on_toggle_expand
-        self._on_state_changed = on_state_changed
+        self._on_track_menu = on_track_menu
+        self._on_error = on_error or (lambda _msg: None)
         self._cover_for = None
         self._progress_vid = None
         self._seeking = False
         self._tick_id = 0
         self._sync = False
-        self._error_msg = ""
-        self._error_ts = 0.0
         self._like_pending = ""
         self._seek_timer = 0
-        self._compact = None
+        self._seek_pressed = False
+        self._seek_value = None
 
         top = Gtk.Box(spacing=8)
-        self.cover = CoverImage(size=64)
+        self.cover = CoverImage(size=48)
         self.cover.set_cursor(Gdk.Cursor.new_from_name("pointer"))
         _click(self.cover, lambda: self._on_open_tab("queue"))
         top.append(self.cover)
@@ -72,139 +59,114 @@ class PlayerBar(Gtk.Box):
         texts.append(self.artist_lbl)
         top.append(texts)
 
-        # mini player (expandido): capa 40 + título + play/pause
-        self.compact_play = Gtk.Button.new_from_icon_name("media-playback-start-symbolic")
-        self.compact_play.add_css_class("circular")
-        self.compact_play.set_size_request(34, 34)
-        self.compact_play.set_valign(Gtk.Align.CENTER)
-        self.compact_play.set_visible(False)
-        self.compact_play.connect("clicked", lambda *_: self.backend.toggle())
-        top.append(self.compact_play)
-
-        right = Gtk.Box(spacing=2)
-        right.set_valign(Gtk.Align.CENTER)
-        # atalhos rápidos visíveis só no modo recolhido (expandido já tem as abas)
-        self.quick_tabs_box = Gtk.Box(spacing=2)
-        for icon, tip, tab in (
-            ("system-search-symbolic", "Buscar (Ctrl+F)", "search"),
-            ("view-list-symbolic", "Fila", "queue"),
-            ("playlist-symbolic", "Playlists", "library"),
-        ):
-            btn = Gtk.Button.new_from_icon_name(icon)
-            btn.add_css_class("flat")
-            btn.add_css_class("now-action")
-            btn.set_size_request(24, 24)
-            btn.set_tooltip_text(tip)
-            btn.connect("clicked", lambda *_, t=tab: self._on_open_tab(t))
-            self.quick_tabs_box.append(btn)
-        right.append(self.quick_tabs_box)
-        self.expand_btn = Gtk.Button.new_from_icon_name("pan-down-symbolic")
-        self.expand_btn.add_css_class("flat")
-        self.expand_btn.add_css_class("now-action")
-        self.expand_btn.set_size_request(24, 24)
-        self.expand_btn.set_tooltip_text("Expandir")
-        self.expand_btn.connect("clicked", lambda *_: self._on_toggle_expand())
-        right.append(self.expand_btn)
-        top.append(right)
-
-        self.append(top)
-
-        # tempos acima da barra: 0:00 à esquerda, 0:00 à direita
-        self.times_box = Gtk.Box(spacing=6)
-        self.times_box.set_margin_bottom(0)
-        self.time_lbl = Gtk.Label(label="0:00")
-        self.dur_lbl = Gtk.Label(label="0:00")
-        for lab, align in ((self.time_lbl, 0), (self.dur_lbl, 1)):
-            lab.add_css_class("dim")
-            lab.add_css_class("caption")
-            lab.set_xalign(align)
-            lab.set_hexpand(True)
-            # mesma margem da trilha (ver css .player-seek): texto nas pontas
-            lab.set_margin_start(12)
-            lab.set_margin_end(12)
-            self.times_box.append(lab)
-        # tempos e barra no mesmo bloco (spacing 0): texto encostado na trilha
-        seek = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=0)
-        self.seek_box = seek
-        seek.append(self.times_box)
-
-        self.progress = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1, 1)
-        self.progress.add_css_class("player-seek")
-        self.progress.set_draw_value(False)
-        self.progress.set_sensitive(False)
-        self.progress.connect("change-value", self._on_seek)
-        seek.append(self.progress)
-        self.append(seek)
-
-        controls = Gtk.Box(spacing=4)
-        self.controls_box = controls
-        controls.set_halign(Gtk.Align.CENTER)
-        self.shuffle_btn = Gtk.ToggleButton()
-        self.shuffle_btn.set_icon_name("media-playlist-shuffle-symbolic")
-        self.shuffle_btn.set_tooltip_text("Aleatório")
-        self.shuffle_btn.connect("toggled", lambda b: self._on_shuffle(b))
-        prev = Gtk.Button.new_from_icon_name("media-skip-backward-symbolic")
-        prev.connect("clicked", lambda *_: self.backend.previous())
-        self.play_btn = Gtk.Button.new_from_icon_name("media-playback-start-symbolic")
-        self.play_btn.connect("clicked", lambda *_: self.backend.toggle())
-        nxt = Gtk.Button.new_from_icon_name("media-skip-forward-symbolic")
-        nxt.connect("clicked", lambda *_: self.backend.next())
-        self.repeat_btn = Gtk.Button.new_from_icon_name("media-playlist-repeat-symbolic")
-        self.repeat_btn.set_tooltip_text("Repetir: desligado")
-        self.repeat_btn.connect("clicked", lambda *_: self._on_repeat())
         self.like_btn = Gtk.ToggleButton()
         self.like_btn.set_icon_name("emblem-favorite-symbolic")
         self.like_btn.set_tooltip_text("Curtir no YouTube Music")
-        self.like_btn.connect("toggled", lambda b: self._on_like(b.get_active()))
-        self.shuffle_btn.add_css_class("toggle-accent")
         self.like_btn.add_css_class("like-btn")
-        for btn in (self.shuffle_btn, prev, self.play_btn, nxt, self.repeat_btn, self.like_btn):
-            btn.add_css_class("circular")
-            btn.set_size_request(32, 32)
-            controls.append(btn)
-        self.append(controls)
+        self.like_btn.connect("toggled", lambda b: self._on_like(b.get_active()))
+        self.prev_btn = Gtk.Button.new_from_icon_name("media-skip-backward-symbolic")
+        self.prev_btn.set_tooltip_text("Anterior")
+        self.prev_btn.connect("clicked", lambda *_: self.backend.previous())
+        self.play_btn = Gtk.Button.new_from_icon_name("media-playback-start-symbolic")
+        self.play_btn.set_tooltip_text("Tocar")
+        self.play_btn.add_css_class("play-btn")
+        self.play_btn.connect("clicked", lambda *_: self.backend.toggle())
+        self.next_btn = Gtk.Button.new_from_icon_name("media-skip-forward-symbolic")
+        self.next_btn.set_tooltip_text("Próxima")
+        self.next_btn.connect("clicked", lambda *_: self.backend.next())
+        # mesmo menu ⋯ das linhas, sempre à mão para a faixa atual
+        self.more_btn = Gtk.MenuButton()
+        self.more_btn.set_icon_name("view-more-symbolic")
+        self.more_btn.set_tooltip_text("Mais opções")
+        self._track_pop = Gtk.Popover()
+        self._track_pop.connect("show", self._build_track_menu)
+        # o botão direito aponta para o clique; o botão ⋯, para ele mesmo
+        self._track_pop.connect("closed", lambda p: p.set_pointing_to(None))
+        self.more_btn.set_popover(self._track_pop)
+        self.more_btn.set_visible(on_track_menu is not None)
+        # só com a extensão do painel no ar (ver Popup._watch_panel)
+        self.compact_btn = Gtk.Button.new_from_icon_name("pan-up-symbolic")
+        self.compact_btn.set_tooltip_text("Voltar ao player compacto")
+        self.compact_btn.set_visible(False)
+        if on_compact is not None:
+            self.compact_btn.connect("clicked", lambda *_: on_compact())
 
-        vol = Gtk.Box(spacing=6)
-        self.vol_box = vol
-        self.vol_icon = Gtk.Image.new_from_icon_name("audio-volume-medium-symbolic")
-        self.vol_icon.add_css_class("dim")
-        vol.append(self.vol_icon)
-        self.volume = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 100, 1)
-        self.volume.set_draw_value(False)
-        self.volume.set_hexpand(True)
-        self.volume.set_value(self.backend.volume)
-        # change-value só dispara em ação do usuário (set_value programático não)
-        self.volume.connect("change-value", self._on_volume)
-        vol.append(self.volume)
-        self.vol_lbl = Gtk.Label(label=f"{self.backend.volume}%")
-        self.vol_lbl.add_css_class("dim")
-        self.vol_lbl.add_css_class("caption")
-        self.vol_lbl.set_width_chars(4)
-        self.vol_lbl.set_xalign(1)
-        vol.append(self.vol_lbl)
-        self.append(vol)
-
-        self.player_box = self
-        self._sync = True
-        self.shuffle_btn.set_active(self.backend.shuffle)
-        self._sync = False
-        self._apply_repeat()
-    def set_expanded(self, on):
-        """Modo expandido: mostra os controles; recolhido: só o mini player."""
-        if on == self._compact:
-            return
-        self._compact = on
-        for widget in (
-            self.seek_box,
-            self.controls_box,
-            self.vol_box,
-            self.quick_tabs_box,
+        actions = Gtk.Box(spacing=2)
+        controls = Gtk.Box(spacing=2)
+        for btn, box in (
+            (self.like_btn, actions), (self.more_btn, actions),
+            (self.compact_btn, actions), (self.prev_btn, controls),
+            (self.play_btn, controls), (self.next_btn, controls),
         ):
-            widget.set_visible(not on)
-        self.compact_play.set_visible(on)
-        self.cover.set_size(40 if on else 64)
-        self.expand_btn.set_icon_name("pan-up-symbolic" if on else "pan-down-symbolic")
-        self.expand_btn.set_tooltip_text("Recolher" if on else "Expandir")
+            btn.add_css_class("circular")
+            btn.set_valign(Gtk.Align.CENTER)
+            btn.set_sensitive(btn is self.compact_btn)
+            if btn is self.play_btn:
+                btn.set_size_request(38, 38)
+            else:
+                btn.add_css_class("flat")
+                btn.set_size_request(32, 32)
+            box.append(btn)
+        top.append(actions)
+
+        self.append(top)
+
+        # botão direito na capa/título: menu da faixa atual (mesmo ⋯ das linhas)
+        if on_track_menu is not None:
+            for w in (self.cover, texts):
+                gesture = Gtk.GestureClick()
+                gesture.set_button(3)
+                gesture.connect("pressed", self._on_track_secondary)
+                w.add_controller(gesture)
+
+        # controles, tempo atual, barra e duração na mesma linha
+        seek = Gtk.Box(spacing=6)
+        self.time_lbl = Gtk.Label(label="0:00")
+        self.dur_lbl = Gtk.Label(label="0:00")
+        for lab, align in ((self.time_lbl, 0), (self.dur_lbl, 1)):
+            for css in ("dim", "caption", "numeric"):
+                lab.add_css_class(css)
+            # largura mínima: a barra não muda de tamanho a cada segundo
+            lab.set_width_chars(4)
+            lab.set_xalign(align)
+        self.progress = Gtk.Scale.new_with_range(Gtk.Orientation.HORIZONTAL, 0, 1, 1)
+        self.progress.add_css_class("player-seek")
+        self.progress.set_draw_value(False)
+        _a11y_label(self.progress, "Posição na faixa")
+        self.progress.set_hexpand(True)
+        self.progress.set_sensitive(False)
+        self.progress.connect("change-value", self._on_seek)
+        # a Scale não avisa quando o arraste termina: observa os eventos crus
+        presses = Gtk.EventControllerLegacy()
+        presses.set_propagation_phase(Gtk.PropagationPhase.CAPTURE)
+        presses.connect("event", self._on_seek_event)
+        self.progress.add_controller(presses)
+        seek.append(controls)
+        seek.append(self.time_lbl)
+        seek.append(self.progress)
+        seek.append(self.dur_lbl)
+        self.append(seek)
+
+    def _build_track_menu(self, pop):
+        track = self.backend.current
+        if track is not None and self._on_track_menu is not None:
+            pop.set_child(self._on_track_menu(track, pop))
+
+    def _on_track_secondary(self, gesture, _n, x, y):
+        if self.backend.current is None:
+            return
+        pop = self._track_pop
+        # popup_at_pointer não existe neste binding: aponta via retângulo
+        parent = pop.get_parent()
+        origin = gesture.get_widget()
+        if parent is not None and origin is not None:
+            translated = parent.translate_coordinates(origin, int(x), int(y))
+            if translated is not None:
+                rect = Gdk.Rectangle()
+                rect.x, rect.y = translated
+                rect.width = rect.height = 1
+                pop.set_pointing_to(rect)
+        pop.popup()
 
     def set_ticking(self, on: bool):
         """Liga/desliga o loop do player (o Popup chama no notify::visible)."""
@@ -229,12 +191,15 @@ class PlayerBar(Gtk.Box):
     def _tick(self):
         b = self.backend
         track = b.current
-        if self._error_msg and time.monotonic() - self._error_ts >= 5:
-            self._error_msg = ""
+        for btn in (self.like_btn, self.more_btn, self.prev_btn,
+                    self.play_btn, self.next_btn):
+            btn.set_sensitive(track is not None)
         if track:
             self.title_lbl.set_text(track.title)
-            sub = self._error_msg or track.artist or track.album
+            self.title_lbl.set_tooltip_text(track.title)
+            sub = track.artist or track.album
             self.artist_lbl.set_text(sub)
+            self.artist_lbl.set_tooltip_text(sub)
             self.artist_lbl.set_visible(bool(sub))
             if self._cover_for != track.video_id:
                 cached = self._cover_cache().load(f"cover-{track.video_id}.img")
@@ -260,11 +225,13 @@ class PlayerBar(Gtk.Box):
                 self.progress.set_value(0)
                 self.progress.set_sensitive(False)
                 self.time_lbl.set_text("0:00")
-                self.dur_lbl.set_text("0:00")
+                self.dur_lbl.set_text(_fmt(track.duration))
         else:
             self.title_lbl.set_text("Nada tocando")
-            sub = self._error_msg or "Busque e toque"
-            self.artist_lbl.set_text(sub)
+            self.title_lbl.set_tooltip_text(None)
+            self._show_liked(False)
+            self.artist_lbl.set_text("Busque e toque")
+            self.artist_lbl.set_tooltip_text(None)
             self.artist_lbl.set_visible(True)
             self._cover_for = None
             self.cover.clear()
@@ -282,64 +249,24 @@ class PlayerBar(Gtk.Box):
             self.progress.set_value(pos)
             self.time_lbl.set_text(_fmt(pos))
             self.dur_lbl.set_text(_fmt(b.duration))
-        icon = "media-playback-pause-symbolic" if b.playing else "media-playback-start-symbolic"
+            self.progress.update_property(
+                [Gtk.AccessibleProperty.VALUE_TEXT],
+                [f"{_fmt(pos)} de {_fmt(b.duration)}"])
+        playing = b.playing
+        icon = "media-playback-pause-symbolic" if playing else "media-playback-start-symbolic"
         if self.play_btn.get_icon_name() != icon:
             self.play_btn.set_icon_name(icon)
-            self.compact_play.set_icon_name(icon)
-        if self.shuffle_btn.get_active() != b.shuffle:
-            self._sync = True
-            self.shuffle_btn.set_active(b.shuffle)
-            self._sync = False
+            self.play_btn.set_tooltip_text("Pausar" if playing else "Tocar")
         if track and track.video_id != self._like_pending:
-            liked = b.is_liked(track.video_id)
-            if liked != self.like_btn.get_active():
-                self._sync = True
-                self.like_btn.set_active(liked)
-                self._sync = False
-        # volume é um só (stream do PipeWire): reflete scroll e Configurações > Som
-        vol = b.volume
-        if int(self.volume.get_value()) != vol:
-            self.volume.set_value(vol)
-        self.vol_lbl.set_text(f"{vol}%")
-        vi = (
-            "audio-volume-muted-symbolic" if vol == 0
-            else "audio-volume-low-symbolic" if vol < 34
-            else "audio-volume-medium-symbolic" if vol < 67
-            else "audio-volume-high-symbolic"
-        )
-        if self.vol_icon.get_icon_name() != vi:
-            self.vol_icon.set_from_icon_name(vi)
-        self.vol_icon.set_tooltip_text(f"Volume: {vol}%")
+            self._show_liked(b.is_liked(track.video_id))
         return True
 
-    def _on_volume(self, _scale, _scroll, value):
-        self.backend.volume = int(value)
-        return False
-
-    def _on_repeat(self):
-        self.backend.cycle_repeat()
-        self._apply_repeat()
-        self._on_state_changed()
-
-    def _apply_repeat(self):
-        mode = self.backend.repeat
-        one = mode == "one"
-        self.repeat_btn.set_icon_name(
-            "media-playlist-repeat-song-symbolic" if one
-            else "media-playlist-repeat-symbolic")
-        self.repeat_btn.set_tooltip_text(
-            {"off": "Repetir: desligado", "all": "Repetir: fila",
-             "one": "Repetir: esta faixa"}[mode])
-        if one or mode == "all":
-            self.repeat_btn.add_css_class("accent")
-        else:
-            self.repeat_btn.remove_css_class("accent")
-
-    def _on_shuffle(self, button):
-        if getattr(self, "_sync", False):
-            return
-        self.backend.set_shuffle(button.get_active())
-        self._on_state_changed()
+    def _show_liked(self, liked):
+        """Reflete o estado sem disparar uma curtida."""
+        if liked != self.like_btn.get_active():
+            self._sync = True
+            self.like_btn.set_active(liked)
+            self._sync = False
 
     def _on_like(self, active):
         if getattr(self, "_sync", False):
@@ -357,10 +284,8 @@ class PlayerBar(Gtk.Box):
             self._like_pending = ""
         if ok:
             return
-        self.show_error("Não consegui curtir (login?)")
-        self._sync = True
-        self.like_btn.set_active(not wanted)
-        self._sync = False
+        self._on_error("Não consegui curtir (login?)")
+        self._show_liked(not wanted)
 
     def _cover_cache(self):
         return DiskCoverCache(
@@ -384,26 +309,58 @@ class PlayerBar(Gtk.Box):
             GLib.source_remove(self._seek_timer)
             self._seek_timer = 0
         self._seeking = False
+        self._seek_pressed = False
+        self._seek_value = None
 
     def _on_seek(self, scale, scroll, value):
-        if self.backend.duration > 0:
-            self._seeking = True
-            self.backend.seek(value)
-            self.time_lbl.set_text(_fmt(value))
+        """Só mostra o tempo; o seek sai em `_commit_seek`, uma vez."""
+        if not scale.get_sensitive():
+            return False
+        self._seeking = True
+        self._seek_value = min(max(value, 0.0), scale.get_adjustment().get_upper())
+        self.time_lbl.set_text(_fmt(self._seek_value))
+        if self._seek_pressed:
+            # um seek anterior não pode liberar a barra no meio deste arraste
             if self._seek_timer:
                 GLib.source_remove(self._seek_timer)
-            self._seek_timer = GLib.timeout_add(500, self._clear_seeking)
+                self._seek_timer = 0
+        else:
+            # teclado e roda não têm "soltar": espera a sequência parar
+            self._schedule_seek(250, self._commit_seek)
+        return False
+
+    def _on_seek_event(self, controller, _event):
+        # o PyGObject entrega None no argumento do sinal; o controlador tem o evento
+        event = controller.get_current_event()
+        if event is None:
+            return False
+        kind = event.get_event_type()
+        if kind in (Gdk.EventType.BUTTON_PRESS, Gdk.EventType.TOUCH_BEGIN):
+            self._seek_pressed = True
+        elif kind in (
+            Gdk.EventType.BUTTON_RELEASE,
+            Gdk.EventType.TOUCH_END,
+            Gdk.EventType.TOUCH_CANCEL,
+        ):
+            self._seek_pressed = False
+            self._commit_seek()
+        return False
+
+    def _schedule_seek(self, delay, callback):
+        if self._seek_timer:
+            GLib.source_remove(self._seek_timer)
+        self._seek_timer = GLib.timeout_add(delay, callback)
+
+    def _commit_seek(self):
+        value, self._seek_value = self._seek_value, None
+        if value is None:
+            return False
+        self.backend.seek(value)
+        # segura a barra até o mpv informar a posição nova
+        self._schedule_seek(500, self._clear_seeking)
         return False
 
     def _clear_seeking(self):
         self._seek_timer = 0
         self._seeking = False
         return False
-
-    def show_error(self, msg):
-        self._error_msg = _friendly_error(msg)[:100]
-        self._error_ts = time.monotonic()
-        self.artist_lbl.set_text(self._error_msg)
-        self.artist_lbl.set_visible(True)
-
-    # ---------- util ----------

@@ -6,10 +6,17 @@ de playlist vindo da Busca. O estado (faixas, filtro, ordem) é por instância.
 
 from __future__ import annotations
 
-from gi.repository import Gio, GObject, Gtk
+from gi.repository import Gio, GLib, GObject, Gtk
 
-from .common import _norm
-from .widgets import DetailHeader, TrackRow, make_scrolled
+from .common import _a11y_label, _norm, _plural
+from .widgets import (
+    DetailHeader,
+    TrackRow,
+    fetch_song_cover,
+    load_song_cover,
+    make_scrolled,
+    refresh_playing,
+)
 
 
 class _PlItem(GObject.Object):
@@ -85,19 +92,12 @@ class PlaylistDetail(Gtk.Box):
             on_shuffle=lambda: self._on_play(self._view, True),
         )
         self.append(self.header)
-        # busca + filtros na mesma linha
-        # busca dentro da playlist: filtra o que já está carregado, sem ir na API
+        # filtro de faixas: restringe o que já está carregado, sem ir na API
         self.track_filter = Gtk.SearchEntry()
-        self.track_filter.set_placeholder_text("Buscar na playlist…")
+        self.track_filter.set_placeholder_text("Filtrar faixas…")
         self.track_filter.set_hexpand(True)
+        _a11y_label(self.track_filter, "Filtrar faixas")
         self.track_filter.connect("search-changed", lambda *_: self._filter_changed())
-        # sort da playlist: reordena a lista e o Tocar/Embaralhar segue essa ordem
-        self.sort = Gtk.DropDown.new_from_strings([label for _, label in _PL_SORTS])
-        self.sort.set_selected(0)
-        self.sort.set_halign(Gtk.Align.END)
-        self.sort.set_tooltip_text("Ordenar faixas")
-        self.sort.connect("notify::selected", lambda *_: self._sort_changed())
-
         sort_row = Gtk.Box(spacing=6)
         sort_row.append(self.track_filter)
         # durante a busca o resto da playlist ainda pode estar chegando: o
@@ -106,13 +106,14 @@ class PlaylistDetail(Gtk.Box):
         self.filter_spin.set_visible(False)
         self.filter_spin.set_valign(Gtk.Align.CENTER)
         sort_row.append(self.filter_spin)
-        self.desc_btn = Gtk.ToggleButton()
-        self.desc_btn.set_icon_name("view-sort-ascending-symbolic")
-        self.desc_btn.add_css_class("flat")
-        self.desc_btn.set_tooltip_text("Ordem crescente")
-        self.desc_btn.connect("toggled", lambda *_: self._sort_changed())
-        sort_row.append(self.sort)
-        sort_row.append(self.desc_btn)
+        # a ordem vale para a lista e para o Tocar/Embaralhar
+        self.sort_btn = Gtk.MenuButton()
+        self.sort_btn.set_icon_name("view-sort-descending-symbolic")
+        self.sort_btn.add_css_class("flat")
+        self.sort_btn.add_css_class("toggle-accent")
+        self.sort_btn.set_tooltip_text("Ordem: Padrão")
+        self.sort_btn.set_popover(self._sort_popover())
+        sort_row.append(self.sort_btn)
         self.append(sort_row)
         # ListView recicla as linhas: 1.000 faixas não viram 1.000 widgets
         self.store = Gio.ListStore(item_type=_PlItem)
@@ -122,6 +123,10 @@ class PlaylistDetail(Gtk.Box):
         factory.connect("setup", self._setup)
         factory.connect("bind", self._bind)
         detail_list.set_factory(factory)
+        detail_list.set_single_click_activate(True)
+        detail_list.connect("activate", self._on_activate)
+        self.list_view = detail_list
+        _a11y_label(detail_list, "Faixas")
         scroll = make_scrolled(detail_list)
         scroll.get_vadjustment().connect("value-changed", self._on_scroll)
         self.scroll = scroll
@@ -137,6 +142,30 @@ class PlaylistDetail(Gtk.Box):
         self._has_more = False
         self._page_loading = False
         self._req = 0
+        self._cover_timer = 0
+
+    def _sort_popover(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.sort_checks = {}
+        group = None
+        for key, label in _PL_SORTS:
+            check = Gtk.CheckButton(label=label)
+            if group is None:
+                group = check
+                check.set_active(True)
+            else:
+                check.set_group(group)
+            # trocar o critério emite dois sinais: só o que ligou interessa
+            check.connect("toggled", lambda c: c.get_active() and self._sort_changed())
+            self.sort_checks[key] = check
+            box.append(check)
+        box.append(Gtk.Separator())
+        self.invert_check = Gtk.CheckButton(label="Inverter")
+        self.invert_check.connect("toggled", lambda *_: self._sort_changed())
+        box.append(self.invert_check)
+        pop = Gtk.Popover()
+        pop.set_child(box)
+        return pop
 
     @property
     def view(self):
@@ -163,35 +192,71 @@ class PlaylistDetail(Gtk.Box):
         self.header.set_title(item.get("title", "?"))
         self.header.set_subtitle("")
         self.store.remove_all()
+        self.header.focus_back()
         self._fetch_page()
 
     def _setup(self, _factory, item):
         # linha criada uma vez; o bind só troca os textos (ListView recicla)
-        item.set_child(TrackRow(menu_builder=self._menu_builder))
+        row = TrackRow(
+            menu_builder=self._menu_builder,
+            clickable=False,
+            cover_size=40,
+            hover_action=(
+                "list-add-symbolic", "Adicionar à fila", self._backend.enqueue),
+        )
+        item.set_child(row)
 
     def _bind(self, _factory, item):
         data = item.get_item()
         current = self._backend.current
         playing = bool(current and data.track.video_id == current.video_id)
-        item.get_child().set_track(
-            data.track,
-            playing=playing,
-            on_play=lambda idx=data.index: self._backend.set_queue(self._view, idx),
-            actions=[(
-                "list-add-symbolic",
-                "Adicionar à fila",
-                lambda t=data.track: self._backend.enqueue(t),
-            )],
-        )
+        row = item.get_child()
+        row.set_track(data.track, playing=playing)
+        item.set_accessible_label(row.a11y_text())
+        self._schedule_covers()
+
+    def _schedule_covers(self):
+        """Espera a lista parar: rolar rápido não baixa a playlist inteira."""
+        if self._cover_timer:
+            GLib.source_remove(self._cover_timer)
+        self._cover_timer = GLib.timeout_add(80, self._load_covers)
+
+    def _load_covers(self):
+        """Capas só do que está na tela (a ListView monta ~200 linhas além dela)."""
+        self._cover_timer = 0
+        height = self.scroll.get_height()
+        cell = self.list_view.get_first_child()
+        while cell is not None:
+            row, cell = cell.get_first_child(), cell.get_next_sibling()
+            # fora da tela a linha não é mapeada e a posição dela não vale nada
+            if row is None or not row.get_mapped() or row.cover_track is row._track:
+                continue
+            ok, rect = row.compute_bounds(self.scroll)
+            if not ok or rect.origin.y + rect.size.height < 0 or rect.origin.y > height:
+                continue
+            row.cover_track = row._track
+            if not load_song_cover(row):
+                fetch_song_cover(self._backend, row)
+        return False
+
+    def _on_activate(self, _list, position):
+        """Clique ou Enter: toca a partir da linha, na ordem exibida."""
+        self._backend.set_queue(self._view, position)
+
+    def refresh_playing(self):
+        current = self._backend.current
+        refresh_playing(self.list_view, current.video_id if current else None)
 
     def _sort_changed(self):
-        self._sort = _PL_SORTS[self.sort.get_selected()][0]
-        self._desc = self.desc_btn.get_active()
-        self.desc_btn.set_icon_name(
-            "view-sort-descending-symbolic" if self._desc
-            else "view-sort-ascending-symbolic")
-        self.desc_btn.set_tooltip_text(
-            "Ordem decrescente" if self._desc else "Ordem crescente")
+        self._sort = next(k for k, c in self.sort_checks.items() if c.get_active())
+        self._desc = self.invert_check.get_active()
+        nome = dict(_PL_SORTS)[self._sort]
+        self.sort_btn.set_tooltip_text(
+            f"Ordem: {nome} (invertida)" if self._desc else f"Ordem: {nome}")
+        if self._sort != "default" or self._desc:
+            self.sort_btn.add_css_class("accent")
+        else:
+            self.sort_btn.remove_css_class("accent")
         self._rebuild()
         if self._has_more:
             self._fetch_page()
@@ -252,7 +317,7 @@ class PlaylistDetail(Gtk.Box):
                 f"{mostrados} de {n}" if mostrados else "Nada encontrado")
         else:
             # o total da API pode contar faixa indisponível (fica n de n+1)
-            self.header.set_subtitle(f"{n} músicas")
+            self.header.set_subtitle(_plural(n, "faixa"))
 
     def _fetch_page(self):
         item = self._detail
@@ -299,6 +364,7 @@ class PlaylistDetail(Gtk.Box):
         self._backend.playlist_page(pid, offset, limit, done)
 
     def _on_scroll(self, adj):
+        self._schedule_covers()
         if not self._has_more or self._page_loading:
             return
         if adj.get_value() >= adj.get_upper() - adj.get_page_size() - 120:

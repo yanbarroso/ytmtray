@@ -3,6 +3,7 @@
 
 import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
+import Pango from 'gi://Pango';
 import GioUnix from 'gi://GioUnix';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
@@ -11,6 +12,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
+import {Slider} from 'resource:///org/gnome/shell/ui/slider.js';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 
 const PLAYER = 'org.mpris.MediaPlayer2.ytmtray';
@@ -18,19 +20,42 @@ const PLAYER_PATH = '/org/mpris/MediaPlayer2';
 const PLAYER_IFACE = 'org.mpris.MediaPlayer2.Player';
 const APP = 'dev.yan.ytmtray';
 const APP_PATH = '/dev/yan/ytmtray';
+// o popup chama este serviço para voltar ao compacto
+const PANEL = 'dev.yan.ytmtray.Panel';
+const PANEL_PATH = '/dev/yan/ytmtray/Panel';
+const PANEL_XML = `<node><interface name="${PANEL}">
+  <method name="ShowCompact"/>
+</interface></node>`;
+// pré-carga que não apareceu nesse tempo falhou
+const PRELOAD_WAIT_MS = 5000;
 const POPUP_W = 360;
+// centro da setinha do popup: distância da borda direita e do topo da janela
+// (margem 10 e botão de 34 no GTK; margem 10 e metade da capa de 48)
+const ARROW_RIGHT = 28;
+const ARROW_TOP = 34;
 // base do painel + 6px: é o vão que o BoxPointer do shell deixa nos popups
 // (Yaru: -boxpointer-gap 4px + -arrow-rise do menu); 4px ficava 2px alto
 const POPUP_GAP = 6;
+const REPEAT_NAMES = {
+    None: 'Repetir: desligado',
+    Playlist: 'Repetir: fila',
+    Track: 'Repetir: esta faixa',
+};
 const PANEL_POSITIONS = ['left', 'center', 'right'];
 const ICON_TYPES = ['album-art', 'playing-status', 'app-icon', 'none'];
 const CLICK_ACTIONS = ['open-popup', 'play-pause', 'next-track', 'previous-track',
-    'volume-up', 'volume-down', 'nothing'];
+    'volume-up', 'volume-down', 'nothing', 'open-menu'];
 
 const YtmIndicator = GObject.registerClass(
 class YtmIndicator extends PanelMenu.Button {
     _init(settings, extension) {
-        super._init(0.0, 'ytmtray', false);
+        // o menu se prende à borda do item que não se move quando o título muda;
+        // preso ao centro, ele pulava de lugar a cada troca de faixa
+        const side = settings
+            ? PANEL_POSITIONS[settings.get_enum('panel-position')] : 'left';
+        super._init(side === 'right' ? 1.0 : 0.0, 'ytmtray', false);
+        if (side !== 'center')
+            this.menu.setSourceAlignment(side === 'right' ? 1.0 : 0.0);
         this._settings = settings || null;
         this._extension = extension || null;
 
@@ -51,6 +76,17 @@ class YtmIndicator extends PanelMenu.Button {
         this._settleTimer = 0;
         this._launchGuardUntil = 0;
         this._scrollAccum = 0;
+        this._menuArtUrl = null;
+        this._seekTimer = 0;
+        this._volBeforeMute = 0;
+        this._likedFor = null;
+        this._liked = false;
+        this._plFor = null;
+        this._plToken = 0;
+        this._appUp = false;
+        this._preloadUntil = 0;
+        this._wantPopup = 0;
+        this._arrowAt = null;
 
         this._box = new St.BoxLayout({
             style_class: 'panel-status-indicators-box',
@@ -88,6 +124,24 @@ class YtmIndicator extends PanelMenu.Button {
             Gio.BusNameWatcherFlags.NONE,
             () => { if (!this._destroyed) this._update(); },
             () => { if (!this._destroyed) this._update(); });
+
+        // processo do popup: visível ou pré-carregado e escondido
+        this._appWatchId = Gio.bus_watch_name(
+            Gio.BusType.SESSION,
+            APP,
+            Gio.BusNameWatcherFlags.NONE,
+            () => {
+                this._appUp = true;
+                this._preloadUntil = 0;
+                if (this._cancelWantPopup())
+                    this._activateApp();
+            },
+            () => {
+                this._appUp = false;
+                // o expandido acabou de fechar e o compacto ficou aberto
+                if (!this._destroyed && this.menu.isOpen)
+                    this._preloadApp();
+            });
 
         // janela nova (app abrindo): esconde, posiciona após o 1º frame e mostra
         this._winCreatedId = global.display.connect('window-created', (_d, win) => {
@@ -195,7 +249,11 @@ class YtmIndicator extends PanelMenu.Button {
 
     _doAction(action) {
         switch (action) {
+        case 'open-menu':
+            this.menu.toggle();
+            return true;
         case 'open-popup':
+            this._arrowAt = null;
             if (this._placeEnabled()) {
                 this._hidePopupUntilPlaced();
                 this._activateApp();
@@ -226,47 +284,501 @@ class YtmIndicator extends PanelMenu.Button {
         }
     }
 
-    _buildMenu() {
-        const open = new PopupMenu.PopupMenuItem('Abrir player');
-        open.connect('activate', () => this._doAction('open-popup'));
-        this.menu.addMenuItem(open);
+    _menuIconButton(name, iconName, cb, className = 'ytm-menu-btn', iconSize = 20) {
+        const icon = new St.Icon({icon_name: iconName, icon_size: iconSize});
+        const btn = new St.Button({
+            style_class: className, child: icon,
+            accessible_name: name, can_focus: true,
+            // sem CENTER a linha estica o botão até a altura do maior
+            x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER,
+        });
+        btn.connect('clicked', cb);
+        return {btn, icon};
+    }
 
-        const cfg = new PopupMenu.PopupMenuItem('Configurações');
-        cfg.connect('activate', () => {
-            if (this._extension?.openPreferences)
-                this._extension.openPreferences();
-            else {
-                try {
-                    Gio.Subprocess.new(['gnome-extensions', 'prefs', 'ytmtray@yan'],
-                        Gio.SubprocessFlags.NONE);
-                } catch (e) {
-                    console.error(`[ytmtray-ext] prefs falhou: ${e.message}`);
+    _setEnabled(actor, on) {
+        actor.reactive = on;
+        actor.can_focus = on;
+        actor.opacity = on ? 255 : 102;
+    }
+
+    _setToggle(btn, on) {
+        if (on)
+            btn.add_style_class_name('ytm-on');
+        else
+            btn.remove_style_class_name('ytm-on');
+    }
+
+    _setProp(name, variant) {
+        Gio.DBus.session.call(
+            PLAYER, PLAYER_PATH, 'org.freedesktop.DBus.Properties', 'Set',
+            new GLib.Variant('(ssv)', [PLAYER_IFACE, name, variant]), null,
+            Gio.DBusCallFlags.NONE, -1, null,
+            (_src, res) => {
+                try { Gio.DBus.session.call_finish(res); } catch (e) {
+                    console.error(`[ytmtray-ext] Set ${name} falhou: ${e.message}`);
+                }
+                this._poll();
+            });
+    }
+
+    // IPC do daemon p/ curtir e playlists (o MPRIS não tem): 1 chamada = 1 conexão
+    _ipcCall(method, args, cb, timeoutMs = 5000) {
+        const path = GLib.build_filenamev(
+            [GLib.get_user_runtime_dir(), 'ytmtray.sock']);
+        const client = new Gio.SocketClient({family: Gio.SocketFamily.UNIX});
+        client.connect_async(new Gio.UnixSocketAddress({path}), null, (src, res) => {
+            let conn = null;
+            try { conn = src.connect_finish(res); } catch (e) {
+                cb(null, e.message);
+                return;
+            }
+            const out = conn.get_output_stream();
+            // só o DataInputStream lê por linha; sem ele toda resposta se perdia
+            const input = new Gio.DataInputStream({base_stream: conn.get_input_stream()});
+            let done = false;
+            const finish = (result, error) => {
+                if (done)
+                    return;
+                done = true;
+                try { conn.close(null); } catch (e) {}
+                cb(result, error);
+            };
+            GLib.timeout_add(GLib.PRIORITY_DEFAULT, timeoutMs, () => {
+                finish(null, 'timeout');
+                return GLib.SOURCE_REMOVE;
+            });
+            const payload = new TextEncoder().encode(
+                JSON.stringify({id: 1, method, args, kwargs: {}}) + '\n');
+            out.write_all_async(payload, GLib.PRIORITY_DEFAULT, null, (_o, r) => {
+                try { _o.write_all_finish(r); } catch (e) {
+                    finish(null, e.message);
+                    return;
+                }
+                const readOne = () => {
+                    input.read_line_async(GLib.PRIORITY_DEFAULT, null, (_i, rr) => {
+                        let line = null;
+                        try { [line] = _i.read_line_finish(rr); } catch (e) {
+                            finish(null, e.message);
+                            return;
+                        }
+                        if (!line) {
+                            finish(null, 'eof');
+                            return;
+                        }
+                        let msg = null;
+                        try {
+                            msg = JSON.parse(line instanceof Uint8Array
+                                ? new TextDecoder().decode(line) : String(line));
+                        } catch (e) {
+                            readOne();
+                            return;
+                        }
+                        if (!msg || msg.id !== 1) {
+                            readOne();
+                            return;
+                        }
+                        finish(msg.error ? null : msg.result, msg.error || null);
+                    });
+                };
+                readOne();
+            });
+        });
+    }
+
+    _applyLikeStyle() {
+        if (!this._likeBtn)
+            return;
+        this._setToggle(this._likeBtn, this._liked);
+        this._likeBtn.accessible_name = this._liked ? 'Descurtir' : 'Curtir';
+    }
+
+    _toggleLike() {
+        const vid = this._likedFor;
+        if (!vid)
+            return;
+        const wanted = !this._liked;
+        this._liked = wanted;
+        this._applyLikeStyle();
+        this._ipcCall('set_like', [vid, wanted], (res, err) => {
+            if (!this._destroyed && (err || res === false) && this._likedFor === vid) {
+                this._liked = !wanted;
+                this._applyLikeStyle();
+            }
+        });
+    }
+
+    // ---------- adicionar à playlist ----------
+
+    _togglePlaylists() {
+        if (this._plFor)
+            this._closePlaylists();
+        else if (this._likedFor)
+            this._openPlaylists(this._likedFor);
+    }
+
+    _closePlaylists() {
+        this._plFor = null;
+        this._plToken++;
+        this._plBox.visible = false;
+        this._plList.destroy_all_children();
+        this._setToggle(this._moreBtn, false);
+    }
+
+    _openPlaylists(vid) {
+        // guarda a faixa: trocar de música fecha a lista (ver _render)
+        this._plFor = vid;
+        const token = ++this._plToken;
+        this._plBox.visible = true;
+        this._setToggle(this._moreBtn, true);
+        this._plMessage('Carregando…');
+        this._ipcCall('playlists_cached', [], (items, err) => {
+            if (this._destroyed || token !== this._plToken)
+                return;
+            // curtidas não aceita adicionar: é o botão do coração
+            const list = (Array.isArray(items) ? items : [])
+                .filter(p => p?.id && p.id !== 'LM' && !p.liked);
+            if (err || !list.length) {
+                this._plMessage(err ? 'Não consegui carregar as playlists'
+                    : 'Nenhuma playlist. Veja a aba Playlists do player completo.');
+                return;
+            }
+            this._plList.destroy_all_children();
+            for (const p of list) {
+                const label = new St.Label({
+                    text: p.title || '?',
+                    x_expand: true, x_align: Clutter.ActorAlign.START,
+                });
+                label.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+                const btn = new St.Button({
+                    style_class: 'ytm-pl-item', child: label,
+                    accessible_name: p.title || '?', can_focus: true, x_expand: true,
+                });
+                btn.connect('clicked', () => this._addToPlaylist(p, vid));
+                btn.connect('key-focus-in', () => this._revealPlaylist(btn));
+                this._plList.add_child(btn);
+            }
+        });
+    }
+
+    _plMessage(text) {
+        this._plList.destroy_all_children();
+        const label = new St.Label({text, style_class: 'ytm-pl-message'});
+        label.clutter_text.line_wrap = true;
+        this._plList.add_child(label);
+    }
+
+    // Tab até um item fora da área visível rola a lista
+    _revealPlaylist(btn) {
+        const adj = this._plScroll.vadjustment;
+        const {y1, y2} = btn.get_allocation_box();
+        if (y1 < adj.value)
+            adj.value = y1;
+        else if (y2 > adj.value + adj.page_size)
+            adj.value = y2 - adj.page_size;
+    }
+
+    _addToPlaylist(playlist, vid) {
+        this._closePlaylists();
+        this._moreBtn.grab_key_focus();
+        this._ipcCall('add_to_playlist', [playlist.id, vid], (res, err) => {
+            if (this._destroyed)
+                return;
+            const ok = !err && res;
+            this._showMessageOsd(
+                ok ? 'object-select-symbolic' : 'dialog-warning-symbolic',
+                ok ? `Adicionada a ${playlist.title}`
+                    : 'Não consegui adicionar à playlist (login?)');
+        }, 20000);
+    }
+
+    // Slider nativo: onPreview roda a cada mudança do usuário, onCommit só ao concluir
+    _makeSlider(name, onPreview, onCommit) {
+        const slider = new Slider(0);
+        slider.add_style_class_name('ytm-slider');
+        slider.accessible_name = name;
+        // DrawingArea não pinta fundo nem box-shadow: o foco aparece no contêiner
+        const actor = new St.Bin({
+            style_class: 'ytm-slider-box', child: slider,
+            x_expand: true, y_align: Clutter.ActorAlign.CENTER,
+        });
+        slider.connect('key-focus-in',
+            () => actor.add_style_class_name('ytm-slider-focus'));
+        slider.connect('key-focus-out',
+            () => actor.remove_style_class_name('ytm-slider-focus'));
+        let dragging = false;
+        let syncing = false;
+        let holdUntil = 0;
+        const commit = () => {
+            // o daemon aplica de forma assíncrona: ignora o valor antigo do 1º poll
+            holdUntil = GLib.get_monotonic_time() + 400000;
+            onCommit(slider.value);
+        };
+        slider.connect('drag-begin', () => { dragging = true; });
+        slider.connect('drag-end', () => {
+            dragging = false;
+            commit();
+        });
+        slider.connect('notify::value', () => {
+            if (syncing)
+                return;
+            onPreview(slider.value);
+            if (!dragging)
+                commit();  // teclado e scroll
+        });
+        return {
+            actor,
+            slider,
+            // false = usuário mexendo; quem chama não deve sobrescrever o rótulo
+            sync: value => {
+                if (dragging || GLib.get_monotonic_time() < holdUntil)
+                    return false;
+                syncing = true;
+                slider.value = value;
+                syncing = false;
+                return true;
+            },
+        };
+    }
+
+    _toggleMute() {
+        const vol = this._props.Volume;
+        if (typeof vol !== 'number')
+            return;
+        if (vol > 0) {
+            this._volBeforeMute = vol;
+            this._applyVolume(0);
+        } else {
+            this._applyVolume(this._volBeforeMute || 0.7);
+        }
+    }
+
+    _fmtUs(us) {
+        const sec = Math.max(0, Math.floor((us || 0) / 1e6));
+        const h = Math.floor(sec / 3600), m = Math.floor(sec % 3600 / 60), s = sec % 60;
+        const ss = String(s).padStart(2, '0');
+        return h > 0 ? `${h}:${String(m).padStart(2, '0')}:${ss}` : `${m}:${ss}`;
+    }
+
+    _seekTo(ratio) {
+        const len = this._props.Metadata?.['mpris:length'] ?? 0;
+        const pos = this._props.Position ?? 0;
+        if (len <= 0)
+            return;
+        const target = Math.round(ratio * len);
+        const offset = Math.round(target - pos);
+        // Seek é relativo: o próximo, antes do poll, tem que partir daqui
+        this._props.Position = target;
+        Gio.DBus.session.call(
+            PLAYER, PLAYER_PATH, PLAYER_IFACE, 'Seek',
+            new GLib.Variant('(x)', [offset]), null,
+            Gio.DBusCallFlags.NONE, -1, null,
+            (_src, res) => {
+                try { Gio.DBus.session.call_finish(res); } catch (e) {
+                    console.error(`[ytmtray-ext] Seek falhou: ${e.message}`);
+                }
+                this._poll();
+            });
+    }
+
+    _setMenuCover(url) {
+        if (url === this._menuArtUrl)
+            return;
+        this._menuArtUrl = url;
+        let img = '';
+        if (url && url.startsWith('file://')) {
+            try {
+                const path = GLib.uri_unescape_string(url.substring(7), null)
+                    .replace(/"/g, '\\"');
+                if (Gio.File.new_for_path(path).query_exists(null))
+                    img = `background-image: url("${path}");`;
+            } catch (e) { img = ''; }
+        }
+        this._menuCoverBin.style = img;
+        this._menuCoverIcon.visible = !img;
+    }
+
+    // Player compacto no menu do Shell, espelho do recolhido do app;
+    // o expandido continua sendo o popup do app (botão expandir).
+    _buildCompactSection() {
+        const section = new PopupMenu.PopupMenuSection();
+        const box = new St.BoxLayout({
+            // com a capa de 48px, repete o cabeçalho do popup: a setinha não se move
+            vertical: true, style: 'width: 340px; margin: 3px 3px 4px 3px;',
+        });
+
+        const top = new St.BoxLayout({});
+        this._menuCoverIcon = new St.Icon({
+            icon_name: 'audio-x-generic-symbolic', icon_size: 24,
+            x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._menuCoverBin = new St.Bin({
+            child: this._menuCoverIcon, style_class: 'ytm-cover',
+        });
+        top.add_child(this._menuCoverBin);
+        const texts = new St.BoxLayout({
+            vertical: true, x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        this._menuTitle = new St.Label({text: 'Nada tocando', style_class: 'ytm-menu-title'});
+        this._menuTitle.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        this._menuArtist = new St.Label({
+            text: 'Busque e toque', style_class: 'ytm-menu-artist',
+        });
+        this._menuArtist.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        texts.add_child(this._menuTitle);
+        texts.add_child(this._menuArtist);
+        const openPopup = () => {
+            // pelo ícone: a margem CSS entra na largura do botão
+            const icon = this._expandIcon;
+            const [ax, ay] = icon.get_transformed_position();
+            const arrowAt = [ax + icon.width / 2, ay + icon.height / 2];
+            if (this.menu.isOpen)
+                this.menu.toggle();
+            this._doAction('open-popup');
+            this._arrowAt = arrowAt;
+        };
+        // só clicável sem faixa ("Busque e toque"); ver _render
+        this._menuTextBtn = new St.Button({
+            style_class: 'ytm-text-btn', child: texts, x_expand: true,
+            y_align: Clutter.ActorAlign.CENTER,
+            accessible_name: 'Buscar música',
+        });
+        this._menuTextBtn.connect('clicked', openPopup);
+        top.add_child(this._menuTextBtn);
+        const like = this._menuIconButton('Curtir', 'emblem-favorite-symbolic',
+            () => this._toggleLike(), 'ytm-flat-btn', 18);
+        this._likeBtn = like.btn;
+        this._likeBtn.set_style('margin-left: 8px;');
+        top.add_child(this._likeBtn);
+        const more = this._menuIconButton('Adicionar à playlist', 'view-more-symbolic',
+            () => this._togglePlaylists(), 'ytm-flat-btn', 18);
+        this._moreBtn = more.btn;
+        this._moreBtn.set_style('margin-left: 4px;');
+        top.add_child(this._moreBtn);
+        const expand = this._menuIconButton('Abrir player completo',
+            'pan-down-symbolic', openPopup, 'ytm-flat-btn', 16);
+        this._expandIcon = expand.icon;
+        expand.btn.set_style('margin-left: 4px; margin-right: 2px;');
+        top.add_child(expand.btn);
+        box.add_child(top);
+
+        this._seek = this._makeSlider('Posição da faixa',
+            ratio => {
+                const len = this._props.Metadata?.['mpris:length'] ?? 0;
+                this._menuTime.text = this._fmtUs(ratio * len);
+            },
+            ratio => this._seekTo(ratio));
+        this._seek.actor.set_style('margin-top: 10px;');
+        box.add_child(this._seek.actor);
+
+        this._menuTimes = new St.BoxLayout({style: 'margin-top: 4px;'});
+        this._menuTime = new St.Label({text: '0:00', style_class: 'ytm-time', x_expand: true});
+        this._menuDur = new St.Label({text: '0:00', style_class: 'ytm-time'});
+        this._menuTimes.add_child(this._menuTime);
+        this._menuTimes.add_child(this._menuDur);
+        box.add_child(this._menuTimes);
+
+        const controls = new St.BoxLayout({
+            x_align: Clutter.ActorAlign.CENTER,
+            style: 'margin-top: 8px; spacing: 12px;',
+        });
+        const shuffle = this._menuIconButton('Aleatório', 'media-playlist-shuffle-symbolic', () => {
+            this._setProp('Shuffle',
+                GLib.Variant.new_boolean(!(this._props.Shuffle ?? false)));
+        });
+        this._shuffleBtn = shuffle.btn;
+        const prev = this._menuIconButton('Faixa anterior', 'media-skip-backward-symbolic',
+            () => this._call('Previous'));
+        const play = this._menuIconButton('Tocar', 'media-playback-start-symbolic',
+            () => this._call('PlayPause'), 'ytm-menu-btn ytm-play-btn', 24);
+        this._menuPlayBtn = play.btn;
+        this._menuPlayIcon = play.icon;
+        const next = this._menuIconButton('Próxima faixa', 'media-skip-forward-symbolic',
+            () => this._call('Next'));
+        const repeat = this._menuIconButton('Repetir', 'media-playlist-repeat-symbolic', () => {
+            const cur = this._props.LoopStatus ?? 'None';
+            const nxt = cur === 'None' ? 'Playlist' : cur === 'Playlist' ? 'Track' : 'None';
+            this._setProp('LoopStatus', GLib.Variant.new_string(nxt));
+            // o 1º clique repete a fila, não a faixa: diz qual modo ficou
+            this._showRepeatOsd(nxt);
+        });
+        this._repeatBtn = repeat.btn;
+        this._repeatIcon = repeat.icon;
+        this._prevBtn = prev.btn;
+        this._nextBtn = next.btn;
+        controls.add_child(shuffle.btn);
+        controls.add_child(prev.btn);
+        controls.add_child(play.btn);
+        controls.add_child(next.btn);
+        controls.add_child(repeat.btn);
+        box.add_child(controls);
+
+        const volRow = new St.BoxLayout({style: 'margin-top: 10px; spacing: 8px;'});
+        const mute = this._menuIconButton('Silenciar', 'audio-volume-medium-symbolic',
+            () => this._toggleMute(), 'ytm-flat-btn ytm-vol-btn', 18);
+        this._muteBtn = mute.btn;
+        this._volIcon = mute.icon;
+        volRow.add_child(this._muteBtn);
+        this._vol = this._makeSlider('Volume',
+            ratio => { this._volLabel.text = `${Math.round(ratio * 100)}%`; },
+            ratio => this._applyVolume(ratio));
+        volRow.add_child(this._vol.actor);
+        this._volLabel = new St.Label({
+            text: '0%', style_class: 'ytm-vol-label',
+            y_align: Clutter.ActorAlign.CENTER,
+        });
+        volRow.add_child(this._volLabel);
+        box.add_child(volRow);
+
+        // ⋯: aparece embaixo, sem empurrar os controles
+        this._plBox = new St.BoxLayout({
+            vertical: true, visible: false, style_class: 'ytm-pl-box',
+        });
+        this._plBox.add_child(new St.Label({
+            text: 'Adicionar à playlist', style_class: 'ytm-pl-title',
+        }));
+        this._plList = new St.BoxLayout({vertical: true, x_expand: true});
+        this._plScroll = new St.ScrollView({
+            style_class: 'ytm-pl-scroll', child: this._plList,
+            hscrollbar_policy: St.PolicyType.NEVER,
+            vscrollbar_policy: St.PolicyType.AUTOMATIC,
+        });
+        this._plBox.add_child(this._plScroll);
+        box.add_child(this._plBox);
+
+        section.actor.add_child(box);
+        this.menu.addMenuItem(section);
+
+        // com o menu aberto, posição só vem de poll (PropertiesChanged não traz)
+        this.menu.connect('open-state-changed', (_menu, open) => {
+            if (this._destroyed)
+                return;
+            if (open) {
+                // só um dos dois aberto: o popup encerra e reabre limpo
+                this._findPopupWindow()?.delete(global.get_current_time());
+                this._cancelWantPopup();
+                this._preloadApp();
+                this._poll();
+                if (!this._seekTimer) {
+                    this._seekTimer = GLib.timeout_add(
+                        GLib.PRIORITY_DEFAULT, 500, () => {
+                            this._poll();
+                            return GLib.SOURCE_CONTINUE;
+                        });
+                }
+            } else {
+                this._closePlaylists();
+                if (this._seekTimer) {
+                    GLib.source_remove(this._seekTimer);
+                    this._seekTimer = 0;
                 }
             }
         });
-        this.menu.addMenuItem(cfg);
+    }
 
-        this._toggleItem = new PopupMenu.PopupMenuItem('Tocar / pausar');
-        this._toggleItem.connect('activate', () => this._call('PlayPause'));
-        this.menu.addMenuItem(this._toggleItem);
-
-        const next = new PopupMenu.PopupMenuItem('Próxima');
-        next.connect('activate', () => this._call('Next'));
-        this._nextItem = next;
-        this.menu.addMenuItem(next);
-
-        const prev = new PopupMenu.PopupMenuItem('Anterior');
-        prev.connect('activate', () => this._call('Previous'));
-        this._prevItem = prev;
-        this.menu.addMenuItem(prev);
-
-        this._sepItem = new PopupMenu.PopupSeparatorMenuItem();
-        this.menu.addMenuItem(this._sepItem);
-
-        const quit = new PopupMenu.PopupMenuItem('Sair do ytmtray');
-        quit.connect('activate', () => this._quitApp());
-        this._quitItem = quit;
-        this.menu.addMenuItem(quit);
+    _buildMenu() {
+        this._buildCompactSection();
     }
 
     _bindEvents() {
@@ -437,9 +949,63 @@ class YtmIndicator extends PanelMenu.Button {
         }
     }
 
+    _showRepeatOsd(loop) {
+        this._showMessageOsd(loop === 'Track'
+            ? 'media-playlist-repeat-song-symbolic' : 'media-playlist-repeat-symbolic',
+        REPEAT_NAMES[loop]);
+    }
+
+    _showMessageOsd(name, text) {
+        try {
+            Main.osdWindowManager.showAll(
+                new Gio.ThemedIcon({name}), text, null, null);
+        } catch (e) {
+            console.error(`[ytmtray-ext] osd falhou: ${e.message}`);
+        }
+    }
+
+    // Sobe o popup escondido enquanto o usuário está no compacto. Quem lança é
+    // o daemon: criar processo daqui trava o Shell por uns 30 ms.
+    _preloadApp() {
+        const agora = GLib.get_monotonic_time();
+        if (this._appUp || agora < this._preloadUntil)
+            return;
+        this._preloadUntil = agora + PRELOAD_WAIT_MS * 1000;
+        this._ipcCall('__preload_popup__', [], (_res, err) => {
+            if (!err || this._destroyed)
+                return;
+            // daemon fora do ar ou antigo: segue a abertura normal
+            this._preloadUntil = 0;
+            if (this._cancelWantPopup())
+                this._activateApp();
+        });
+    }
+
+    _cancelWantPopup() {
+        if (!this._wantPopup)
+            return false;
+        GLib.source_remove(this._wantPopup);
+        this._wantPopup = 0;
+        return true;
+    }
+
     _activateApp() {
         if (this._destroyed)
             return;
+        const falta = this._preloadUntil - GLib.get_monotonic_time();
+        if (!this._appUp && falta > 0) {
+            // clicou antes de a pré-carga terminar: abre assim que ela surgir,
+            // em vez de lançar um segundo processo
+            if (!this._wantPopup) {
+                this._wantPopup = GLib.timeout_add(
+                    GLib.PRIORITY_DEFAULT, Math.ceil(falta / 1000) + 1, () => {
+                        this._wantPopup = 0;
+                        this._activateApp();
+                        return GLib.SOURCE_REMOVE;
+                    });
+            }
+            return;
+        }
         Gio.DBus.session.call(
             APP, APP_PATH, 'org.freedesktop.Application', 'Activate',
             new GLib.Variant('(a{sv})', [{}]), null, Gio.DBusCallFlags.NONE, -1,
@@ -508,6 +1074,11 @@ class YtmIndicator extends PanelMenu.Button {
     }
 
     _prepareAndPlace(win) {
+        // com o compacto aberto o popup nunca recebe foco e não fecha sozinho
+        if (this.menu.isOpen) {
+            this.menu.close();
+            win.activate(global.get_current_time());
+        }
         if (!this._placeEnabled())
             return;
         const actor = win?.get_compositor_private();
@@ -542,13 +1113,16 @@ class YtmIndicator extends PanelMenu.Button {
         const [ix] = this.get_transformed_position();
         const mon = Main.layoutManager.primaryMonitor;
         const width = rect.width || POPUP_W;
-        // alinha a borda esquerda do popup com o ícone; se passar, encosta na tela
+        const panelBottom = mon.y + Main.layoutManager.panelBox.height;
+        // vindo do compacto, a setinha de voltar cai sobre a de expandir; sem
+        // ele, alinha com o ícone. Se passar da tela, encosta na borda
+        const [left, top] = this._arrowAt
+            ? [this._arrowAt[0] - width + ARROW_RIGHT, this._arrowAt[1] - ARROW_TOP]
+            : [ix - 8, panelBottom + POPUP_GAP];
         const x = Math.min(
-            Math.max(mon.x + 4, Math.round(ix - 8)),
+            Math.max(mon.x + 4, Math.round(left)),
             mon.x + mon.width - width - 4);
-        const y = Math.max(
-            mon.y,
-            Math.round(mon.y + Main.layoutManager.panelBox.height + POPUP_GAP));
+        const y = Math.max(panelBottom, Math.round(top));
         win.move_frame(true, x, y);
         actor.opacity = 255;
         return true;
@@ -574,23 +1148,6 @@ class YtmIndicator extends PanelMenu.Button {
         const actor = win?.get_compositor_private();
         if (actor)
             actor.opacity = 255;
-    }
-
-    _quitApp() {
-        if (this._destroyed)
-            return;
-        Gio.DBus.session.call(
-            PLAYER, PLAYER_PATH, 'org.mpris.MediaPlayer2', 'Quit', null,
-            null, Gio.DBusCallFlags.NONE, -1, null,
-            (_src, res) => {
-                if (this._destroyed)
-                    return;
-                try {
-                    Gio.DBus.session.call_finish(res);
-                } catch (e) {
-                    console.error(`[ytmtray-ext] Quit falhou: ${e.message}`);
-                }
-            });
     }
 
     // ---------- render ----------
@@ -649,8 +1206,68 @@ class YtmIndicator extends PanelMenu.Button {
             this._hasArt = false;
         }
 
-        if (this._toggleItem)
-            this._toggleItem.label.text = status === 'Playing' ? 'Pausar' : 'Tocar';
+        if (this._menuTitle) {
+            this._menuTitle.text = hasTrack ? (title || 'Nada tocando') : 'Nada tocando';
+            this._menuArtist.text = hasTrack ? (artist || album || '') : 'Busque e toque';
+            this._setMenuCover(hasTrack ? artUrl : '');
+            this._menuPlayIcon.icon_name = status === 'Playing'
+                ? 'media-playback-pause-symbolic' : 'media-playback-start-symbolic';
+            this._menuPlayBtn.accessible_name = status === 'Playing' ? 'Pausar' : 'Tocar';
+            const len = meta['mpris:length'] ?? 0;
+            const pos = this._props.Position ?? 0;
+            this._menuDur.text = this._fmtUs(len);
+            const ratio = len > 0 ? Math.min(1, Math.max(0, pos / len)) : 0;
+            if (this._seek.sync(ratio))
+                this._menuTime.text = this._fmtUs(pos);
+
+            this._menuTextBtn.reactive = !hasTrack;
+            this._menuTextBtn.can_focus = !hasTrack;
+            const canSeek = hasTrack && len > 0 && this._props.CanSeek !== false;
+            this._setEnabled(this._seek.slider, canSeek);
+            this._menuTimes.opacity = canSeek ? 255 : 102;
+            this._setEnabled(this._prevBtn, this._props.CanGoPrevious ?? hasTrack);
+            this._setEnabled(this._nextBtn, this._props.CanGoNext ?? hasTrack);
+            this._setEnabled(this._menuPlayBtn, this._props.CanPlay ?? hasTrack);
+
+            this._setToggle(this._shuffleBtn, !!this._props.Shuffle);
+            const loop = this._props.LoopStatus ?? 'None';
+            this._repeatIcon.icon_name = loop === 'Track'
+                ? 'media-playlist-repeat-song-symbolic'
+                : 'media-playlist-repeat-symbolic';
+            this._setToggle(this._repeatBtn, loop !== 'None');
+            this._repeatBtn.accessible_name = REPEAT_NAMES[loop] ?? 'Repetir';
+
+            const vol = this._props.Volume ?? 0;
+            if (this._vol.sync(vol))
+                this._volLabel.text = `${Math.round(vol * 100)}%`;
+            this._muteBtn.accessible_name = vol <= 0 ? 'Restaurar som' : 'Silenciar';
+            this._volIcon.icon_name = vol <= 0 ? 'audio-volume-muted-symbolic'
+                : vol < 0.34 ? 'audio-volume-low-symbolic'
+                : vol < 0.67 ? 'audio-volume-medium-symbolic'
+                : 'audio-volume-high-symbolic';
+
+            // curtir não existe no MPRIS: estado vem do IPC, só na troca de faixa
+            // (o daemon publica o id em mpris:trackid, não em xesam:url)
+            const vid = (meta['mpris:trackid'] ?? '')
+                .match(/^\/dev\/yan\/ytmtray\/([\w-]{11})$/)?.[1] ?? null;
+            this._setEnabled(this._likeBtn, hasTrack && !!vid);
+            this._setEnabled(this._moreBtn, hasTrack && !!vid);
+            if (this._plFor && this._plFor !== vid)
+                this._closePlaylists();
+            if (vid !== this._likedFor) {
+                this._likedFor = vid;
+                this._liked = false;
+                this._applyLikeStyle();
+                if (vid) {
+                    this._ipcCall('is_liked', [vid], (res, err) => {
+                        if (!err && this._likedFor === vid) {
+                            this._liked = !!res;
+                            this._applyLikeStyle();
+                        }
+                    });
+                }
+            }
+        }
     }
 
     _setArt(url) {
@@ -684,6 +1301,11 @@ class YtmIndicator extends PanelMenu.Button {
             Gio.DBus.session.signal_unsubscribe(this._propsSubId);
             this._propsSubId = 0;
         }
+        this._cancelWantPopup();
+        if (this._appWatchId) {
+            Gio.bus_unwatch_name(this._appWatchId);
+            this._appWatchId = 0;
+        }
         if (this._watcherId) {
             Gio.bus_unwatch_name(this._watcherId);
             this._watcherId = 0;
@@ -704,6 +1326,10 @@ class YtmIndicator extends PanelMenu.Button {
             GLib.source_remove(this._settleTimer);
             this._settleTimer = 0;
         }
+        if (this._seekTimer) {
+            GLib.source_remove(this._seekTimer);
+            this._seekTimer = 0;
+        }
         this._polling = false;
         super.destroy();
     }
@@ -713,6 +1339,13 @@ export default class YtmTrayExtension extends Extension {
     enable() {
         this._settings = this.getSettings();
         this._addIndicator();
+        // aqui, e não no indicador, que é recriado ao mudar de posição
+        this._service = Gio.DBusExportedObject.wrapJSObject(PANEL_XML, {
+            ShowCompact: () => this._indicator?.menu.open(),
+        });
+        this._service.export(Gio.DBus.session, PANEL_PATH);
+        this._ownerId = Gio.bus_own_name_on_connection(
+            Gio.DBus.session, PANEL, Gio.BusNameOwnerFlags.NONE, null, null);
         this._settingsChangedId = this._settings.connect('changed', (_s, key) => {
             if (key === 'panel-position' || key === 'panel-index' || key === '') {
                 this._addIndicator();
@@ -731,6 +1364,12 @@ export default class YtmTrayExtension extends Extension {
     }
 
     disable() {
+        if (this._ownerId) {
+            Gio.bus_unown_name(this._ownerId);
+            this._ownerId = 0;
+        }
+        this._service?.unexport();
+        this._service = null;
         if (this._settings && this._settingsChangedId) {
             this._settings.disconnect(this._settingsChangedId);
             this._settingsChangedId = 0;

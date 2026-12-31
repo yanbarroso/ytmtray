@@ -18,6 +18,9 @@ class _FakePopup:
         self.calls = []
         self._on_hide = None
 
+    def prepare(self):
+        self.calls.append("prepare")
+
     def show_popup(self):
         self.visible = True
         self.calls.append("show")
@@ -45,6 +48,7 @@ class _FakeApp:
         self._autoplay_query = None
         self._start_hidden = hidden
         self._shown_at = 0.0
+        self._preload_id = 0
         self.held = 0
         self.quitted = False
         self.quit_calls = 0
@@ -60,13 +64,19 @@ class _FakeApp:
         pass
 
     _show_popup = Application._show_popup
+    _rest = Application._rest
+    _preload_tick = Application._preload_tick
     _toggle_from_activate = Application._toggle_from_activate
 
 
 class ActivateTest(unittest.TestCase):
+    def setUp(self):
+        self.backend = mock.Mock(alive=True)
+        self._backend = lambda: self.backend
+
     def _activate(self, app, agora):
         with mock.patch("ytmtray.main._ensure_daemon", lambda: None), \
-                mock.patch("ytmtray.main.RemoteBackend", lambda: object()), \
+                mock.patch("ytmtray.main.RemoteBackend", self._backend), \
                 mock.patch("ytmtray.ui.Popup", _FakePopup), \
                 mock.patch.dict(os.environ, {"YTMTRAY_NO_TRAY": "1"}), \
                 mock.patch("ytmtray.main.time.monotonic", return_value=agora):
@@ -118,8 +128,49 @@ class ActivateTest(unittest.TestCase):
         self._activate(app, 10.2)
         self._activate(app, 10.23)
         self.assertTrue(app._popup.visible)
-        self.assertEqual(app._popup.calls, ["show"])
+        self.assertEqual(app._popup.calls, ["prepare", "show"])
         self.assertFalse(app.quitted)
+
+    def _tick(self, app, agora):
+        with mock.patch("ytmtray.main.time.monotonic", return_value=agora):
+            return app._preload_tick()
+
+    def test_escondido_sem_uso_encerra(self):
+        app = _FakeApp(hidden=True)
+        self._activate(app, 10.0)
+        self.backend.set_idle.assert_called_once_with(True)
+        self.assertTrue(self._tick(app, 60.0))
+        self.assertFalse(app.quitted)
+        self.assertFalse(self._tick(app, 71.0))
+        self.assertTrue(app.quitted)
+
+    def test_escondido_encerra_se_o_daemon_cair(self):
+        app = _FakeApp(hidden=True)
+        self._activate(app, 10.0)
+        self.backend.alive = False
+        self.assertFalse(self._tick(app, 12.0))
+        self.assertTrue(app.quitted)
+
+    def test_mostrar_cancela_o_prazo(self):
+        app = _FakeApp(hidden=True)
+        self._activate(app, 10.0)
+        self.assertTrue(app._preload_id)
+        self._activate(app, 11.0)
+        self.assertFalse(app._preload_id)
+        self.backend.set_idle.assert_called_with(False)
+
+    def test_segunda_pre_carga_nao_mostra_o_popup_existente(self):
+        from ytmtray import main as main_mod
+
+        with mock.patch.object(main_mod, "Application") as fabrica, \
+                mock.patch.object(main_mod.GLib, "set_prgname"), \
+                mock.patch.object(main_mod.GLib, "set_application_name"):
+            fabrica.return_value.get_is_remote.return_value = True
+            self.assertEqual(main_mod.main(["x", "--popup", "--hidden"]), 0)
+            fabrica.return_value.run.assert_not_called()
+            fabrica.return_value.get_is_remote.return_value = False
+            main_mod.main(["x", "--popup", "--hidden"])
+            fabrica.return_value.run.assert_called_once()
 
 
 class EnsureDaemonTest(unittest.TestCase):

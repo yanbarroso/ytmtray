@@ -9,7 +9,7 @@ import sys
 from gi.repository import Gio, GLib, Gtk
 
 from ..storage import DiskCoverCache
-from .common import _norm
+from .common import _a11y_label, _norm, _plural
 from .playlist_detail import PlaylistDetail
 from .widgets import (
     CollectionRow,
@@ -18,8 +18,11 @@ from .widgets import (
     make_scrolled,
     show_empty,
     show_loading,
+    status_box,
     wrap_row,
 )
+
+_AUTH_HINT = "Entre em music.youtube.com no navegador e clique em Reautenticar."
 
 
 def _pl_order(item):
@@ -28,7 +31,7 @@ def _pl_order(item):
 
 
 class PlaylistsTab(Gtk.Box):
-    """Aba Playlists: banner de login, lista cache-first e detalhe paginado.
+    """Aba Playlists: login, lista cache-first e detalhe paginado.
 
     Recebe o backend e três callbacks explícitos; todo o estado da aba
     (lista, filtro, prefetch, login) mora aqui (ver R9).
@@ -49,21 +52,17 @@ class PlaylistsTab(Gtk.Box):
         self._playlist_rows = []
         self._reauth_proc = None
 
-        # banner só aparece quando o login falha (nada de linha fixa "OK")
-        self.auth_banner = Gtk.Box(spacing=6)
+        # sem login e com a lista salva: aviso no topo, a lista continua
+        self.auth_banner = Gtk.Box(spacing=8)
         self.auth_lbl = Gtk.Label(label="")
         self.auth_lbl.set_xalign(0)
         self.auth_lbl.set_hexpand(True)
         self.auth_lbl.set_wrap(True)
         self.auth_lbl.add_css_class("caption")
         self.auth_banner.append(self.auth_lbl)
-        self.auth_spinner = Gtk.Spinner()
-        self.auth_spinner.set_visible(False)
-        self.auth_banner.append(self.auth_spinner)
-        self.auth_btn = Gtk.Button(label="Reautenticar")
-        self.auth_btn.set_valign(Gtk.Align.CENTER)
-        self.auth_btn.connect("clicked", lambda *_: self._reauth())
-        self.auth_banner.append(self.auth_btn)
+        # um botão no aviso e outro na tela cheia: nunca visíveis juntos
+        self._auth_btns = [self._reauth_button() for _ in range(2)]
+        self.auth_banner.append(self._auth_btns[0])
         self.auth_banner.set_visible(False)
         self.append(self.auth_banner)
 
@@ -76,9 +75,11 @@ class PlaylistsTab(Gtk.Box):
         page = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         self.pl_list_filter = Gtk.SearchEntry()
         self.pl_list_filter.set_placeholder_text("Filtrar playlists…")
+        _a11y_label(self.pl_list_filter, "Filtrar playlists")
         self.pl_list_filter.connect("search-changed", lambda *_: self._render_playlists())
         page.append(self.pl_list_filter)
         self.playlist_list = make_listbox()
+        _a11y_label(self.playlist_list, "Playlists")
         self.playlist_scroll = make_scrolled(self.playlist_list)
         self.playlist_scroll.get_vadjustment().connect(
             "value-changed", lambda *_: self._pl_prefetch_visible())
@@ -94,12 +95,21 @@ class PlaylistsTab(Gtk.Box):
         )
         self.playlist_stack.add_named(self.detail, "detail")
 
+        # sem login e sem nada salvo: tela única, sem filtro
+        self._auth_btns[1].add_css_class("suggested-action")
+        self.auth_page = status_box(
+            "avatar-default-symbolic", "Sem login no YouTube Music",
+            _AUTH_HINT, self._auth_btns[1])
+        self.auth_page.set_vexpand(True)
+        self.auth_hint = self._auth_btns[1].get_prev_sibling()
+        self.playlist_stack.add_named(self.auth_page, "auth")
+
         self.append(self.playlist_stack)
 
     def on_shown(self):
         self._pl_hidden = False
         if self._auth and not self._auth[0]:
-            self._show_auth_empty()
+            self._show_no_login()
         elif self._playlist_items and not self._playlist_rows:
             self._render_playlists()
         elif self.playlists_loading and not self._playlist_items:
@@ -141,31 +151,50 @@ class PlaylistsTab(Gtk.Box):
                         "Refaça o login (README → Login)."
                     )
                     app.send_notification("ytmtray-auth", note)
-            if hasattr(self, "auth_banner"):
-                self.auth_lbl.set_text(msg or "Sem login no YouTube Music.")
-                self.auth_banner.set_visible(True)
-                if not self._pl_hidden:
-                    self._show_auth_empty()
+            # o motivo pode ser técnico (arquivo, exceção): fica na dica
+            self._auth_note(_AUTH_HINT, "Sem login: mostrando a lista salva.", msg)
+            self._show_no_login()
             return
-        if hasattr(self, "auth_banner"):
-            self.auth_banner.set_visible(False)
+        self.auth_banner.set_visible(False)
+        if self.playlist_stack.get_visible_child_name() == "auth":
+            self.playlist_stack.set_visible_child_name("list")
         self.ensure_loaded()
 
-    def _show_auth_empty(self):
-        clear_listbox(self.playlist_list)
-        show_empty(
-            self.playlist_list,
-            "Entre em music.youtube.com no navegador e clique em Reautenticar.",
-        )
+    def _auth_note(self, page_text, banner_text, detail=None):
+        self.auth_hint.set_text(page_text)
+        self.auth_lbl.set_text(banner_text)
+        for label in (self.auth_hint, self.auth_lbl):
+            label.set_tooltip_text(detail or None)
+
+    def _show_no_login(self):
+        """Com lista salva, só avisa no topo; sem ela, mostra a tela de login."""
+        if not self._playlist_items:
+            cached = self.backend.playlists_cached()
+            if cached:
+                self._set_playlists(cached)
+        has_list = bool(self._playlist_items)
+        self.auth_banner.set_visible(has_list)
+        if has_list:
+            if not self._playlist_rows:
+                self._render_playlists()
+        elif self.playlist_stack.get_visible_child_name() != "detail":
+            self.playlist_stack.set_visible_child_name("auth")
+
+    def _reauth_button(self):
+        btn = Gtk.Button(label="Reautenticar")
+        btn.set_valign(Gtk.Align.CENTER)
+        btn.connect("clicked", lambda *_: self._reauth())
+        return btn
 
     def _reauth(self):
         """Roda o importador de cookies sem terminal e revalida o login."""
         if self._reauth_proc is not None:
             return
-        self.auth_btn.set_sensitive(False)
-        self.auth_btn.set_label("Aguardando login no navegador…")
-        self.auth_spinner.set_visible(True)
-        self.auth_spinner.start()
+        for btn in self._auth_btns:
+            btn.set_sensitive(False)
+            btn.set_label("Aguardando…")
+        self._auth_note(
+            "Conclua o login no navegador.", "Conclua o login no navegador.")
         # cwd na raiz do projeto: `python -m ytmtray.auth` acha o pacote
         root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
         try:
@@ -178,7 +207,8 @@ class PlaylistsTab(Gtk.Box):
             )
         except OSError as exc:
             self._reauth_reset()
-            self.auth_lbl.set_text(f"Falhou ao iniciar ({type(exc).__name__})")
+            texto = "Não consegui abrir o login."
+            self._auth_note(texto, texto, type(exc).__name__)
             return
         self._reauth_proc = proc
         GLib.child_watch_add(proc.pid, self._on_reauth_exit, proc)
@@ -197,16 +227,13 @@ class PlaylistsTab(Gtk.Box):
         if code == 0:
             self.backend.check_auth(self.show_auth)
             return
-        self.auth_lbl.set_text(
-            "Não deu. Entre em music.youtube.com no navegador e tente de novo."
-        )
-        self.auth_lbl.set_tooltip_text(out.strip()[-300:] or None)
+        texto = "Não deu. Entre em music.youtube.com no navegador e tente de novo."
+        self._auth_note(texto, texto, out.strip()[-300:])
 
     def _reauth_reset(self):
-        self.auth_btn.set_sensitive(True)
-        self.auth_btn.set_label("Reautenticar")
-        self.auth_spinner.stop()
-        self.auth_spinner.set_visible(False)
+        for btn in self._auth_btns:
+            btn.set_sensitive(True)
+            btn.set_label("Reautenticar")
 
     # ---------- lista ----------
 
@@ -258,7 +285,9 @@ class PlaylistsTab(Gtk.Box):
         if not items:
             show_empty(
                 self.playlist_list,
-                "Nada encontrado" if query else "Nenhuma playlist na biblioteca",
+                "Nenhuma playlist com esse nome" if query
+                else "Nenhuma playlist na biblioteca",
+                icon="playlist-symbolic",
             )
             return
         for item in items:
@@ -298,12 +327,15 @@ class PlaylistsTab(Gtk.Box):
 
     def _playlist_row(self, item):
         pid = item.get("id", "")
-        subtitle = f"{item['count']} músicas" if item.get("count") else ""
+        subtitle = _plural(item["count"], "faixa") if item.get("count") else ""
         card = CollectionRow(
             item.get("title", "?"),
             subtitle=subtitle,
-            icon_name="playlist-symbolic",
+            icon_name=(
+                "emblem-favorite-symbolic" if item.get("liked")
+                else "playlist-symbolic"),
             on_click=lambda it=item: self.open_playlist(it),
+            on_play=lambda it=item: self.play(it),
             on_shuffle=lambda it=item: self.shuffle(it),
         )
         # disco antes da rede; só linhas renderizadas baixam capa
@@ -339,22 +371,25 @@ class PlaylistsTab(Gtk.Box):
         return False
 
     def shuffle(self, item):
+        self.play(item, True)
+
+    def play(self, item, shuffle=False):
         pid = item.get("id", "")
         detail = self.detail
         view = detail.view_if_open(pid) if detail is not None else None
         if view is not None:
-            self._on_play(view, True)
+            self._on_play(view, shuffle)
             return
-        # com a playlist inteira no cache de sessão (prefetch), embaralha tudo
+        # com a playlist inteira no cache de sessão (prefetch), toca tudo
         cached = self.backend.playlist_cached_tracks(pid)
         if cached:
-            self._on_play(cached, True)
+            self._on_play(cached, shuffle)
             return
-        # shortcut: sem cache, embaralha só as primeiras 100; upgrade se o
+        # shortcut: sem cache, toca só as primeiras 100; upgrade se o
         # backend ganhar fila completa para playlists não carregadas
         self.backend.playlist_page(
             pid, 0, 100,
-            lambda res: self._on_play((res or {}).get("tracks") or [], True),
+            lambda res: self._on_play((res or {}).get("tracks") or [], shuffle),
         )
 
     # ---------- capas ----------

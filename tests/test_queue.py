@@ -385,9 +385,6 @@ class QueueOrderTest(unittest.TestCase):
         b.check_auth = lambda _cb: None
         b._play_index = lambda i: None
         popup = Popup(None, b)
-        # o Popup restaura shuffle/repeat do state.json real da máquina;
-        # fixa para o teste não depender do ambiente (shuffle reordena a fila)
-        b.set_shuffle(False)
         b.queue = [Track(f"v{i}", f"t{i}") for i in range(4)]
         b.index = 1
         popup.tab("queue")

@@ -95,11 +95,12 @@ def _ensure_daemon():
             os.close(fd)
 
 
-def _spawn_popup_process():
-    """Chamado pelo tray do daemon: abre (ou alterna) o popup."""
+def _spawn_popup_process(hidden=False):
+    """Abre (ou alterna) o popup; hidden=True só o deixa pronto, escondido."""
     try:
         subprocess.Popen(
-            [sys.executable, "-m", "ytmtray.main", "--popup"],
+            [sys.executable, "-m", "ytmtray.main", "--popup"]
+            + (["--hidden"] if hidden else []),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
@@ -118,6 +119,7 @@ class Application(Adw.Application):
         self._popup = None
         self._autoplay_query = None
         self._start_hidden = False
+        self._preload_id = 0
         self._shown_at = 0.0
 
     def do_shutdown(self):
@@ -132,15 +134,37 @@ class Application(Adw.Application):
             self.backend = RemoteBackend()
             self._popup = Popup(self, self.backend)
             self._popup._on_hide = self.quit
-            # autostart usa --hidden: o painel abre com o primeiro clique
-            if not self._start_hidden:
+            self._popup._on_rest = self._rest
+            # --hidden: a extensão pede ao abrir o compacto; o clique só mostra
+            if self._start_hidden:
+                self._popup.prepare()
+                self._rest()
+            else:
                 self._show_popup()
             if self._autoplay_query:
                 self._autoplay(self._autoplay_query)
         else:
             self._toggle_from_activate()
 
+    def _rest(self):
+        """Popup pronto e escondido, à espera do próximo clique."""
+        self.backend.set_idle(True)
+        self._preload_until = time.monotonic() + PRELOAD_TTL_S
+        self._preload_id = GLib.timeout_add_seconds(2, self._preload_tick)
+
+    def _preload_tick(self):
+        """Escondido e sem uso, ou sem daemon, não vale a memória: encerra."""
+        if self.backend.alive and time.monotonic() < self._preload_until:
+            return True
+        self._preload_id = 0
+        self.quit()
+        return False
+
     def _show_popup(self):
+        if self._preload_id:
+            GLib.source_remove(self._preload_id)
+            self._preload_id = 0
+            self.backend.set_idle(False)
         self._popup.show_popup()
         self._shown_at = time.monotonic()
 
@@ -171,6 +195,7 @@ class Application(Adw.Application):
 
 
 ACTIVATE_DEBOUNCE_S = 0.4
+PRELOAD_TTL_S = 60
 
 
 def _snapshot_delay(playing: bool, has_track: bool) -> int:
@@ -193,9 +218,13 @@ def _schedule_snapshot(backend):
 
 def _daemon_main():
     from . import mpris
-    from .backend import Backend
+    from .backend import CONFIG_DIR, Backend
 
     backend = Backend()
+    backend.restore_player_state(
+        os.path.join(CONFIG_DIR, "player-state.json"),
+        legacy=os.path.join(CONFIG_DIR, "state.json"),
+    )
     loop = GLib.MainLoop()
 
     def quit_fn():
@@ -204,7 +233,8 @@ def _daemon_main():
     for sig in (signal.SIGINT, signal.SIGTERM):
         signal.signal(sig, lambda *_: quit_fn())
 
-    server = IpcServer(backend)
+    server = IpcServer(
+        backend, on_preload=lambda: _spawn_popup_process(hidden=True))
     try:
         server.start()
         mpris.start(backend, on_quit=quit_fn)
@@ -274,6 +304,11 @@ def main(argv=None):
     app = Application()
     app._autoplay_query = query
     app._start_hidden = hidden
+    if hidden:
+        # já há um popup: ativá-lo daqui o mostraria sem ninguém pedir
+        app.register(None)
+        if app.get_is_remote():
+            return 0
     return app.run(args)
 
 

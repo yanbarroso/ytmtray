@@ -11,18 +11,42 @@ import random
 import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, fields
 
 from gi.repository import GLib, GObject
 
 from .core.mixer import StreamVolume
 from .core.streams import StreamResolver, _ytdlp_path
 from .core.ytm import Track, YtmLibrary
-from .storage import BROWSER_JSON, CONFIG_DIR as CONFIG_DIR, DiskCoverCache
+from .storage import (
+    BROWSER_JSON,
+    CONFIG_DIR as CONFIG_DIR,
+    DiskCoverCache,
+    read_json_dict,
+    write_json_atomic,
+)
 
 
 def _log_tech(context: str, exc: Exception):
     detail = " ".join(f"{type(exc).__name__}: {exc}".split())
     print(f"ytmtray: {context}: {detail[:200]}", file=sys.stderr)
+
+
+def _track_from_dict(data) -> Track | None:
+    """Faixa salva em disco; `None` se faltar algo ou o tipo não bater."""
+    if not isinstance(data, dict):
+        return None
+    values = {}
+    for field in fields(Track):
+        value = data.get(field.name, "" if field.name != "duration" else 0)
+        # bool é int em Python, mas não é duração
+        kind = int if field.name == "duration" else str
+        if not isinstance(value, kind) or isinstance(value, bool):
+            return None
+        values[field.name] = value
+    if not values["video_id"] or not values["title"]:
+        return None
+    return Track(**values)
 
 
 class Backend(GObject.Object):
@@ -69,6 +93,10 @@ class Backend(GObject.Object):
         self._generation = 0
         self.repeat = "off"
         self.shuffle = False
+        # só o daemon grava repetir, aleatório e a última faixa
+        # (ver restore_player_state)
+        self._player_state_file = None
+        self._last_track: dict | None = None
         self._last_volume = 70
         self._liked: set[str] = set()
         # cliente do YouTube Music: busca, playlists e paginação vivem no
@@ -90,6 +118,58 @@ class Backend(GObject.Object):
             "art": "",
         }
 
+    # ---------- estado salvo: repetir, aleatório e última faixa ----------
+
+    def restore_player_state(self, path: str, legacy: str | None = None):
+        """Restaura repetir, aleatório e a última faixa; passa a gravá-los em `path`.
+
+        A faixa volta pausada e no início: o stream só é resolvido no play.
+        Só o daemon chama: ele é o dono desse estado, que muda pelo popup,
+        pelo MPRIS ou pela extensão. `legacy` é o state.json antigo do popup.
+        """
+        data = read_json_dict(path)
+        if data is None and legacy:
+            data = read_json_dict(legacy)
+        data = data or {}
+        if data.get("repeat") in ("off", "all", "one"):
+            self.repeat = data["repeat"]
+        self.shuffle = bool(data.get("shuffle"))
+        self._player_state_file = path
+        track = _track_from_dict(data.get("track"))
+        if track is not None and not self.queue:
+            self._last_track = asdict(track)
+            self.queue = [track]
+            self.index = 0
+            # o MPRIS sobe depois: já encontra a faixa
+            self.update_snapshot()
+
+    def _save_player_state(self):
+        if not self._player_state_file:
+            return
+        data = {"repeat": self.repeat, "shuffle": self.shuffle}
+        if self._last_track:
+            data["track"] = self._last_track
+        try:
+            write_json_atomic(self._player_state_file, data)
+        except OSError as exc:
+            _log_tech("player-state", exc)
+
+    def _remember_track(self):
+        """Grava a faixa que está tocando, se mudou; esvaziar a fila não a apaga."""
+        if not self._player_state_file or not self.snapshot["playing"]:
+            return
+        track = self.current
+        data = asdict(track) if track else None
+        if data and data != self._last_track:
+            self._last_track = data
+            self._save_player_state()
+
+    def _options_changed(self):
+        """Repetir/aleatório mudou: grava e avisa o MPRIS."""
+        self._save_player_state()
+        if self.mpris_hook:
+            self.mpris_hook("options")
+
     def update_snapshot(self):
         track = self.current
         prev = self.snapshot.copy()
@@ -103,6 +183,7 @@ class Backend(GObject.Object):
             position=self.time_pos,
             playing=self.playing,
         )
+        self._remember_track()
         cover_changed = vid != self._cover_vid
         if cover_changed:
             self._cover_vid = vid
@@ -273,7 +354,9 @@ class Backend(GObject.Object):
         # ⇄ liga o modo aleatório; "Tocar" não desliga o toggle
         start = 0
         if shuffle:
-            self.shuffle = True
+            if not self.shuffle:
+                self.shuffle = True
+                self._options_changed()
             start = random.randrange(len(tracks))
         self.set_queue(tracks, start)
 
@@ -344,7 +427,10 @@ class Backend(GObject.Object):
 
     @property
     def paused(self) -> bool:
-        return bool(self._mpv and self._mpv.pause)
+        if self._mpv is None:
+            # faixa restaurada: o mpv só nasce no primeiro play
+            return self.current is not None
+        return bool(self._mpv.pause)
 
     @property
     def time_pos(self) -> float:
@@ -518,6 +604,8 @@ class Backend(GObject.Object):
                     self._play_index(self.current_index)
             else:
                 self._mpv.pause = not self._mpv.pause
+        elif self.current is not None:
+            self._play_index(self.current_index)
 
     def next(self):
         idx = self._next_index(wrap=False)
@@ -540,22 +628,27 @@ class Backend(GObject.Object):
             self._play_and_emit(self.index)
 
     def set_repeat(self, mode: str):
-        if mode in ("off", "all", "one"):
+        if mode in ("off", "all", "one") and mode != self.repeat:
             self.repeat = mode
+            self._options_changed()
+            # o popup guarda o estado em cache e o renova neste sinal
+            self.emit("queue-changed")
 
     def cycle_repeat(self) -> str:
-        self.repeat = {"off": "all", "all": "one", "one": "off"}[self.repeat]
+        self.set_repeat({"off": "all", "all": "one", "one": "off"}[self.repeat])
         return self.repeat
 
     def set_shuffle(self, on: bool):
         on = bool(on)
-        was_off = not self.shuffle
+        if on == self.shuffle:
+            return
         self.shuffle = on
-        if on and was_off and len(self.queue) > 1 and self.index >= 0:
+        self._options_changed()
+        if on and len(self.queue) > 1 and self.index >= 0:
             # vira uma fila nova: a faixa atual toca primeiro, o resto segue
             self.index = self._shuffle_from(self.index)
-            self.emit("queue-changed")
             self.prefetch(self.queue[1:3])
+        self.emit("queue-changed")
 
     def clear_queue(self):
         self._generation += 1
@@ -666,6 +759,8 @@ class Backend(GObject.Object):
             track = self.current
             if track is None:
                 return False
+            # tocou até o fim: uma falha futura merece nova tentativa
+            self._retried.discard(track.video_id)
             if self.repeat == "one":
                 self._play_index(self.index)
                 return False

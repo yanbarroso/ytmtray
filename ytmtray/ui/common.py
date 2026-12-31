@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import types
 import unicodedata
 from collections import OrderedDict
@@ -13,7 +14,7 @@ from gi.repository import GdkPixbuf, Gtk
 
 from ..backend import CONFIG_DIR
 
-POPUP_W, POPUP_H = 360, 520
+POPUP_W, POPUP_H = 360, 574
 # raio único do card (px lógicos): usado no CSS e convertido pro BMS em popup.py
 POPUP_RADIUS = 16
 STATE_FILE = os.path.join(CONFIG_DIR, "state.json")
@@ -48,11 +49,8 @@ CSS = """
   background: alpha(@theme_fg_color, 0.08);
   box-shadow: 0 2px 6px rgba(0,0,0,0.35);
 }
-/* barra de progresso do player: trilha com margem fixa (o padrão do tema
-   varia por versão) para os rótulos de tempo encostarem nas pontas */
+/* barra de progresso do player: a linha já tem os tempos nas pontas */
 scale.player-seek trough {
-  margin-left: 12px;
-  margin-right: 12px;
   /* o padrão do tema é quase da cor do card: a trilha some e a barra parece
      começar onde está o preenchimento */
   background-color: alpha(@theme_fg_color, 0.16);
@@ -60,11 +58,8 @@ scale.player-seek trough {
   border-radius: 2px;
 }
 scale.player-seek {
-  /* área de clique alta (24px) com margens negativas: o visual continua
-     colado nos tempos, mas acertar o seek fica mais fácil */
+  /* área de clique mais alta que a trilha */
   min-height: 24px;
-  margin-top: -5px;
-  margin-bottom: -5px;
   padding: 0;
 }
 scale.player-seek slider {
@@ -90,7 +85,36 @@ searchentry entry:focus-within {
   outline: 0 solid transparent;
   box-shadow: inset 0 0 0 1px alpha(@accent_bg_color, 0.75);
 }
+/* foco do teclado: anel neutro, visível também sobre o laranja */
+button:focus-visible,
+row:focus:focus-visible {  /* :focus: só a linha, não quando o foco é um botão dela */
+  outline: 2px solid alpha(@theme_fg_color, 0.8);
+  outline-offset: -2px;
+}
+.play-btn:focus-visible {
+  outline-color: @accent_fg_color;
+  outline-offset: -4px;
+}
+/* na barra, o foco mostra o knob, que fora do hover fica escondido */
+scale:focus-visible slider {
+  opacity: 1;
+  outline: 2px solid alpha(@theme_fg_color, 0.8);
+  outline-offset: 0;
+}
 .now-title { font-weight: 700; }
+.play-btn {
+  background-color: @accent_bg_color;
+  background-image: none;
+  color: @accent_fg_color;
+  border-color: transparent;
+  box-shadow: none;
+}
+.play-btn:hover { background-color: shade(@accent_bg_color, 1.1); }
+.play-btn:active { background-color: shade(@accent_bg_color, 0.9); }
+.play-btn:disabled {
+  background-color: alpha(@theme_fg_color, 0.08);
+  color: alpha(@theme_fg_color, 0.4);
+}
 .song-title { font-weight: 500; }
 /* botões de ícone do cabeçalho: sem o padding largo do tema */
 .now-action {
@@ -106,8 +130,8 @@ searchentry entry:focus-within {
   border-color: alpha(@borders, 0.6);
 }
 .chip:checked {
-  background: @accent_bg_color;
-  color: @accent_fg_color;
+  background: alpha(@accent_bg_color, 0.20);
+  color: @accent_color;
   border-color: transparent;
 }
 .accent { color: @accent_color; }
@@ -115,40 +139,70 @@ searchentry entry:focus-within {
 .eq { color: @accent_color; animation: eqpulse 800ms ease-in-out infinite alternate; }
 @keyframes eqpulse { from { opacity: 0.35; } to { opacity: 1; } }
 .duration { opacity: 0.55; }
-.row-actions { opacity: 0; transition: opacity 120ms ease; }
-.track-row:hover .row-actions,
-.track-row:focus-within .row-actions,
-row:hover .row-actions,
-row:focus-within .row-actions { opacity: 1; }
+/* a duração dá lugar à ação da linha, no mesmo espaço */
+.row-swap button { opacity: 0; transition: opacity 120ms ease; }
+.row-swap .duration { transition: opacity 120ms ease; }
+row:hover .row-swap button,
+row:focus-visible .row-swap button,
+.row-swap:focus-within button { opacity: 1; }
+row:hover .row-swap .duration,
+row:focus-visible .row-swap .duration,
+.row-swap:focus-within .duration { opacity: 0; }
+/* um só estilo de lista (ListBox e ListView) */
+list.boxed-list,
 listview.track-list {
   background: alpha(@theme_fg_color, 0.04);
   border-radius: 12px;
   border: 1px solid alpha(@borders, 0.4);
+  box-shadow: none;
 }
+list.boxed-list > row,
 listview.track-list > row {
+  background: transparent;
   border-bottom: 1px solid alpha(@borders, 0.25);
   padding: 0;
 }
+list.boxed-list > row:last-child,
 listview.track-list > row:last-child {
   border-bottom: none;
 }
+list.boxed-list > row.activatable:hover,
 listview.track-list > row:hover {
   background: alpha(@theme_fg_color, 0.05);
 }
+.track-row { padding: 6px 6px 6px 8px; }
+.track-row.playing { background: alpha(@accent_bg_color, 0.14); }
+/* tela sem itens: sem o cartão vazio em volta */
+list.boxed-list.status-list { background: transparent; border-color: transparent; }
+.status-title { font-weight: 700; }
+.menu-title { font-weight: 700; }
+/* som sobre a capa da faixa atual */
+.cover-playing { background: rgba(0, 0, 0, 0.5); color: #ffffff; }
+/* onde a faixa arrastada vai cair */
+row.drop-before { box-shadow: inset 0 2px 0 0 @accent_bg_color; }
+row.drop-after { box-shadow: inset 0 -2px 0 0 @accent_bg_color; }
 .popup-tabs > button {
   min-width: 0;
   padding-left: 10px;
   padding-right: 10px;
 }
+/* neutra: o laranja sólido fica para o play */
 .popup-tabs .tab-active {
-  background-color: @accent_bg_color;
+  background-color: alpha(@theme_fg_color, 0.18);
   background-image: none;
-  color: @accent_fg_color;
+  color: @theme_fg_color;
   border-color: transparent;
   box-shadow: none;
 }
-.toggle-accent:checked { color: @accent_color; }
+.toggle-accent:checked,
+button.toggle-accent.accent,
+menubutton.toggle-accent.accent > button {
+  color: @accent_color;
+  background: alpha(@accent_bg_color, 0.14);
+}
 .like-btn { opacity: 0.55; }
+/* apagado sem faixa: a opacidade do tema já basta */
+.like-btn:disabled { opacity: 1; }
 .like-btn:checked { opacity: 1; color: @accent_color; }
 scrolledwindow {
   border-radius: 12px;
@@ -162,7 +216,31 @@ CSS = CSS.replace("__POPUP_RADIUS__", str(POPUP_RADIUS))
 
 def _fmt(seconds: float) -> str:
     seconds = max(0, int(seconds))
+    if seconds >= 3600:
+        return f"{seconds // 3600}:{seconds % 3600 // 60:02d}:{seconds % 60:02d}"
     return f"{seconds // 60}:{seconds % 60:02d}"
+
+
+_TECH_ERROR = re.compile(r"\b\w*(?:error|exception)\b|traceback", re.IGNORECASE)
+_ERROR_FALLBACK = "Não consegui concluir a ação"
+
+
+def _friendly_error(msg: str) -> str:
+    """Evita vazar nome de exceção/traceback cru no subtítulo do player."""
+    msg = (msg or "").strip()
+    if not msg or _TECH_ERROR.search(msg):
+        return _ERROR_FALLBACK
+    return msg
+
+
+def _a11y_label(widget, text: str):
+    """Nome lido pelo leitor de tela, para o que não tem texto nem dica."""
+    widget.update_property([Gtk.AccessibleProperty.LABEL], [text])
+
+
+def _plural(n, singular: str) -> str:
+    """'1 faixa', '2 faixas'; aceita o número já formatado pela API."""
+    return f"{n} {singular}" if str(n) == "1" else f"{n} {singular}s"
 
 
 @lru_cache(maxsize=8192)

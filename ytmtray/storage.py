@@ -14,6 +14,16 @@ CONFIG_DIR = os.path.expanduser(
 BROWSER_JSON = os.path.join(CONFIG_DIR, "browser.json")
 
 
+def read_json_dict(path: str) -> dict | None:
+    """Lê um JSON que deve ser um objeto; `None` se faltar ou for inválido."""
+    try:
+        with open(path, encoding="utf-8") as fh:
+            data = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
 def write_json_atomic(path: str, data, mode: int | None = None) -> None:
     """Grava JSON via tmp + fsync + os.replace.
 

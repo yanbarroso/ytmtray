@@ -3,17 +3,23 @@
 Player leve de YouTube Music para Ubuntu/GNOME: ícone na bandeja, popup compacto
 (GTK4 + libadwaita) e áudio pelo mpv (libmpv, sem Electron, sem WebView).
 
-Popup em dois estados. Recolhido (padrão): capa 64px, título/artista, barra
-com tempos, shuffle/anterior/play/próxima/repeat/curtir, volume com %. Ao
-expandir (seta ⌄ ou ícones de busca/fila/playlists), o player vira mini
-(capa 40) e as abas descem num `Gtk.Revealer` (200 ms): Buscar com debounce,
-chips de filtro e view de detalhe (tocar tudo/embaralhar); Fila com faixa atual
-no topo, ações no hover, drag and drop, limpar fila e duração total; Playlists
+O popup abre sempre com as abas. No topo, o player: capa 48px, título/artista,
+curtir/anterior/play/próxima e a barra de progresso entre os tempos. O seek é
+enviado ao soltar a barra. O volume fica no menu compacto da extensão. A setinha
+volta para esse menu, e o `⋯` ao lado do coração adiciona a faixa a uma
+playlist nos dois modos. Abaixo, as abas: Buscar com debounce, chips de filtro e view de
+detalhe (tocar tudo/embaralhar); Fila com aleatório, repetir, limpar, posição e
+duração total, drag and drop e ações no menu ⋯; Playlists
 com login verificado. Conteúdo de cada aba é construído só na primeira
 abertura; altura limitada a 70% da tela com rolagem interna.
 
-Atalhos: **Ctrl+F** expande e foca a busca; **Esc** recolhe e, se já recolhido,
-fecha. `expanded`, `last_tab`, `repeat` e `shuffle` ficam em `~/.config/ytmtray/state.json`. Ao tocar uma música da busca, o app monta a fila com as sugestões
+Ao abrir o menu compacto, a extensão pede ao daemon para deixar o popup pronto e
+escondido; o clique só o mostra. Sem uso, esse processo encerra em 60 s. Com um
+daemon que não conhece o pedido, o popup abre do jeito normal, só mais devagar.
+
+Atalhos: **Ctrl+F** foca a busca; **Esc** fecha. `expanded` e `last_tab` ficam em `~/.config/ytmtray/state.json`; `repeat`, `shuffle`
+e a última música são do daemon e ficam em `player-state.json`, na mesma pasta.
+Ao reiniciar, a última música volta pausada. Ao tocar uma música da busca, o app monta a fila com as sugestões
 do YouTube Music (a mesma rádio do site). MPRIS integrado (teclas de mídia e
 widget "Tocando agora" do GNOME), com `PropertiesChanged` para atualização
 instantânea do painel. O login é validado no início da sessão: se
@@ -119,7 +125,7 @@ Cole os *request headers* de uma requisição autenticada do `music.youtube.com`
 finalize com Ctrl+D.
 
 Depois de gerar o arquivo, reinicie o app. O app valida o login no início
-(menu da conta); cookies velhos mostram o motivo na aba Playlists e disparam
+(menu da conta); cookies velhos mostram um aviso na aba Playlists (motivo na dica) e disparam
 uma notificação. Contas sem playlists na biblioteca continuam válidas.
 
 Sem login, busca e reprodução continuam funcionando.
@@ -228,7 +234,7 @@ ytmtray/
   storage.py   escrita atômica, cache de capas e caminhos de configuração
   ui/          popup GTK4/libadwaita
     popup.py     janela, CSS, Revealer, atalhos, state.json
-    player.py    capa, progresso, controles, volume
+    player.py    capa, controles e progresso
     search.py    busca, chips, detalhe, menu ⋯
     queue.py     fila, hover, drag and drop
     playlists.py login e lista da biblioteca

@@ -429,7 +429,7 @@ class ShuffleCacheTest(unittest.TestCase):
         row = tab._playlist_row({"id": "P", "title": "Grande", "count": 5})
 
         def achar_botao(w):
-            if isinstance(w, Gtk.Button):
+            if isinstance(w, Gtk.Button) and w.get_tooltip_text() == "Embaralhar":
                 return w
             c = w.get_first_child()
             while c:

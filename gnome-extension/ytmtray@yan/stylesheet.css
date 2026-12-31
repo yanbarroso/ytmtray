@@ -2,3 +2,174 @@
   font-feature-settings: "tnum";
   margin-left: 6px;
 }
+
+.ytm-menu-title {
+  font-weight: bold;
+  font-size: 11pt;
+}
+
+.ytm-menu-artist {
+  color: rgba(255, 255, 255, 0.65);
+  font-size: 10pt;
+  margin-top: 2px;
+}
+
+.ytm-time {
+  font-size: 9pt;
+  color: rgba(255, 255, 255, 0.65);
+  font-feature-settings: "tnum";
+}
+
+.ytm-text-btn {
+  border-radius: 8px;
+  color: #ffffff;
+}
+
+.ytm-text-btn:hover {
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+.ytm-cover {
+  width: 48px;
+  height: 48px;
+  margin-right: 8px;
+  border-radius: 8px;
+  background-color: rgba(255, 255, 255, 0.08);
+  background-size: cover;
+  color: rgba(255, 255, 255, 0.65);
+}
+
+.ytm-menu-btn {
+  width: 40px;
+  height: 40px;
+  border-radius: 20px;
+  background-color: rgba(255, 255, 255, 0.08);
+  color: #ffffff;
+}
+
+.ytm-menu-btn:hover {
+  background-color: rgba(255, 255, 255, 0.16);
+}
+
+.ytm-menu-btn:active {
+  background-color: rgba(255, 255, 255, 0.24);
+}
+
+.ytm-flat-btn {
+  width: 32px;
+  height: 32px;
+  border-radius: 16px;
+  color: #ffffff;
+}
+
+.ytm-flat-btn:hover {
+  background-color: rgba(255, 255, 255, 0.12);
+}
+
+.ytm-flat-btn:active {
+  background-color: rgba(255, 255, 255, 0.20);
+}
+
+.ytm-pl-box {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.ytm-pl-title {
+  font-weight: bold;
+  padding: 0 8px 4px 8px;
+}
+
+.ytm-pl-scroll {
+  max-height: 176px;
+}
+
+.ytm-pl-item {
+  border-radius: 8px;
+  padding: 7px 8px;
+  color: #ffffff;
+}
+
+.ytm-pl-item:hover {
+  background-color: rgba(255, 255, 255, 0.12);
+}
+
+.ytm-pl-message {
+  padding: 7px 8px;
+  color: rgba(255, 255, 255, 0.65);
+}
+
+.ytm-vol-btn {
+  color: rgba(255, 255, 255, 0.65);
+}
+
+/* o Shell só desenha box-shadow inset se houver fundo */
+.ytm-text-btn:focus,
+.ytm-pl-item:focus,
+.ytm-flat-btn:focus,
+.ytm-slider-focus {
+  background-color: rgba(255, 255, 255, 0.08);
+}
+
+/* depois de .ytm-menu-btn e .ytm-flat-btn para vencer a cascata */
+.ytm-on {
+  background-color: rgba(233, 84, 32, 0.20);
+  color: #ff7a4d;
+}
+
+.ytm-on:focus {
+  background-color: rgba(233, 84, 32, 0.20);
+}
+
+.ytm-on:hover {
+  background-color: rgba(233, 84, 32, 0.32);
+}
+
+.ytm-on:active {
+  background-color: rgba(233, 84, 32, 0.44);
+}
+
+.ytm-play-btn {
+  width: 48px;
+  height: 48px;
+  border-radius: 24px;
+  background-color: #e95420;
+}
+
+.ytm-play-btn:hover {
+  background-color: #f0693a;
+}
+
+.ytm-play-btn:active {
+  background-color: #c7431a;
+}
+
+.ytm-text-btn:focus,
+.ytm-pl-item:focus,
+.ytm-menu-btn:focus,
+.ytm-flat-btn:focus,
+.ytm-slider-focus {
+  box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.7);
+}
+
+.ytm-slider-box {
+  border-radius: 10px;
+}
+
+.ytm-slider {
+  color: #ffffff;
+  height: 20px;
+  -barlevel-height: 4px;
+  -barlevel-background-color: rgba(255, 255, 255, 0.25);
+  -barlevel-active-background-color: #e95420;
+  -slider-handle-radius: 6px;
+}
+
+.ytm-vol-label {
+  width: 36px;
+  text-align: right;
+  color: rgba(255, 255, 255, 0.65);
+  font-size: 9pt;
+  font-feature-settings: "tnum";
+}

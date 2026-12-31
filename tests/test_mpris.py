@@ -123,3 +123,34 @@ class AdapterTest(unittest.TestCase):
         self.assertFalse(adapter.can_go_next())
         b.shuffle = True
         self.assertTrue(adapter.can_go_next())
+
+    def test_shuffle_e_loop_pelo_adapter(self):
+        from mpris_server import LoopStatus
+
+        from ytmtray.mpris import build_adapter
+
+        b = Backend()
+        adapter = build_adapter(b)
+
+        def roda():
+            loop = GLib.MainLoop()
+            # prioridade menor que a dos comandos: só encerra depois deles
+            GLib.idle_add(loop.quit, priority=GLib.PRIORITY_LOW)
+            loop.run()
+
+        self.assertFalse(adapter.get_shuffle())
+        adapter.set_shuffle(True)
+        adapter.set_loop_status(LoopStatus.PLAYLIST)
+        roda()
+        self.assertTrue(b.shuffle)
+        self.assertEqual(b.repeat, "all")
+        self.assertTrue(adapter.is_repeating())
+        self.assertTrue(adapter.is_playlist())
+
+        b.repeat = "one"
+        self.assertTrue(adapter.is_repeating())
+        self.assertFalse(adapter.is_playlist())
+        adapter.set_loop_status(LoopStatus.NONE)
+        roda()
+        self.assertEqual(b.repeat, "off")
+        self.assertFalse(adapter.is_repeating())

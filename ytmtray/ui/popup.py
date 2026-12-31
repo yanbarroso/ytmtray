@@ -6,15 +6,29 @@ import json
 import os
 import sys
 
-from gi.repository import Gdk, Gio, GLib, Gtk
+import gi
 
-from ..backend import CONFIG_DIR, Backend
-from ..storage import write_json_atomic
-from .common import CSS, POPUP_H, POPUP_W, STATE_FILE, TABS
-from .player import PlayerBar
-from .playlists import PlaylistsTab
-from .queue import QueueTab
-from .search import SearchTab
+gi.require_version("Adw", "1")
+from gi.repository import Adw, Gdk, Gio, GLib, Gtk  # noqa: E402
+
+from ..backend import CONFIG_DIR, Backend  # noqa: E402
+from ..storage import write_json_atomic  # noqa: E402
+from .common import (  # noqa: E402
+    CSS,
+    POPUP_H,
+    POPUP_W,
+    STATE_FILE,
+    TABS,
+    _friendly_error,
+)
+from .player import PlayerBar  # noqa: E402
+from .playlists import PlaylistsTab  # noqa: E402
+from .queue import QueueTab  # noqa: E402
+from .search import SearchTab  # noqa: E402
+
+# player compacto: a extensão do painel publica este serviço
+PANEL_NAME = "dev.yan.ytmtray.Panel"
+PANEL_PATH = "/dev/yan/ytmtray/Panel"
 
 # schema/settings do Blur my Shell (raiz e componente "applications")
 BMS_SCHEMA = "org.gnome.shell.extensions.blur-my-shell.applications"
@@ -50,6 +64,8 @@ def _power_saver_active() -> bool:
 
 class Popup(Gtk.Window):
     def __init__(self, app, backend: Backend, *, state_file=None):
+        if not Adw.is_initialized():
+            Adw.init()  # Adw.Application já faz isso; testes não usam uma
         super().__init__(application=app)
         self.backend = backend
         self._state_file = state_file or STATE_FILE
@@ -63,10 +79,16 @@ class Popup(Gtk.Window):
         self._restored = False
         self._auth_checked = False
         self._on_hide = None
+        self._on_rest = None
+        self._to_compact = False
         self._was_active = False
         self._shown_mono = 0
         self._focus_id = 0
+        self._toast_text = ""
+        self._prepared = False
         self._load_state()
+        # app abre sempre expandido (abas); o compacto vive na extensão
+        self._expanded = True
 
         self._setup_layer()
         self.set_decorated(False)
@@ -84,7 +106,11 @@ class Popup(Gtk.Window):
         body = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=10)
         for side in ("top", "bottom", "start", "end"):
             getattr(body, f"set_margin_{side}")(10)
-        card.append(body)
+        # avisos por cima do conteúdo, sem disputar espaço com o player
+        self.toasts = Adw.ToastOverlay()
+        self.toasts.set_child(body)
+        self._toast = None
+        card.append(self.toasts)
 
         body.append(self._build_player_bar())
 
@@ -106,7 +132,8 @@ class Popup(Gtk.Window):
         self.stack.set_transition_type(Gtk.StackTransitionType.CROSSFADE)
         self.stack.set_vexpand(True)
         switcher.set_stack(self.stack)
-        switcher.set_halign(Gtk.Align.CENTER)
+        # três colunas iguais na largura toda
+        switcher.get_layout_manager().set_homogeneous(True)
         tabs.append(switcher)
         tabs.append(self.stack)
 
@@ -120,12 +147,10 @@ class Popup(Gtk.Window):
         # raio do blur casar com o card em telas fracionárias
         self.connect("map", lambda *_: self._apply_blur_shell())
         self._setup_keys()
+        self._watch_panel()
 
-        backend.connect(
-            "queue-changed",
-            lambda *_: self.tab("queue").refresh() if self._tabs else None,
-        )
-        backend.connect("error", lambda _b, msg: self.player_bar.show_error(msg))
+        backend.connect("queue-changed", lambda *_: self._on_queue_changed())
+        backend.connect("error", lambda _b, msg: self.show_error(msg))
 
         # o timer do player segue a visibilidade: parado com o popup fechado
         self.connect("notify::visible",
@@ -142,7 +167,8 @@ class Popup(Gtk.Window):
             ("search", "Buscar", SearchTab(
                 self.backend,
                 on_play=lambda tracks, shuffle=False: self._play_loaded(tracks, shuffle),
-                on_error=self.player_bar.show_error,
+                on_error=self.show_error,
+                on_message=self.show_message,
                 on_open_tab=self._open_tab,
                 library=lambda: self._tabs["library"],
             )),
@@ -161,10 +187,14 @@ class Popup(Gtk.Window):
             self.stack.add_titled(widget, key, title)
             self._tabs[key] = widget
         self.stack.connect("notify::visible-child", lambda *_: self._on_tab_changed())
-        self._tabs["queue"].refresh()
 
     def _on_close_request(self, *_args):
         """X do overview / Quit do dock encerram o app; Esc e toggle só escondem."""
+        if not self.get_visible():
+            return True  # pedido atrasado do compacto: já está descansando
+        if self._to_compact:
+            self.hide_popup()
+            return True
         app = self.get_application()
         if app is not None:
             app.quit()
@@ -178,7 +208,7 @@ class Popup(Gtk.Window):
 
     def _play_loaded(self, tracks, shuffle=False):
         if not tracks:
-            self.player_bar.show_error("Nada para tocar")
+            self.show_message("Nada para tocar")
             return
         queue_tab = self.tab("queue")
         queue_tab.show_loading()
@@ -195,10 +225,81 @@ class Popup(Gtk.Window):
         self.player_bar = PlayerBar(
             self.backend,
             on_open_tab=self._open_tab,
-            on_toggle_expand=self.toggle_expanded,
-            on_state_changed=self._save_state,
+            on_track_menu=lambda track, pop:
+                self.tab("search").track_menu_body(track, pop),
+            on_error=self.show_error,
+            on_compact=self._show_compact,
         )
         return self.player_bar
+
+    # ---------- player compacto ----------
+
+    def _watch_panel(self):
+        """A setinha só aparece se houver compacto para onde voltar."""
+        def available(on):
+            self.player_bar.compact_btn.set_visible(on)
+
+        Gio.bus_watch_name(
+            Gio.BusType.SESSION, PANEL_NAME, Gio.BusNameWatcherFlags.NONE,
+            lambda *_: available(True), lambda *_: available(False))
+
+    def _show_compact(self):
+        """Pede o compacto à extensão; ao abrir, ele mesmo fecha este popup."""
+        def done(conn, res):
+            try:
+                conn.call_finish(res)
+                if self.get_visible():
+                    self.hide_popup()
+            except GLib.Error as exc:
+                self._to_compact = False
+                print(f"ytmtray: compacto: {exc.message}", file=sys.stderr)
+                self.show_error("Não consegui abrir o player compacto")
+
+        # o compacto fecha esta janela por foco ou por pedido: nos dois casos ela
+        # só descansa, para expandir de novo sem esperar outro processo
+        self._to_compact = self._on_rest is not None
+        Gio.bus_get_sync(Gio.BusType.SESSION).call(
+            PANEL_NAME, PANEL_PATH, PANEL_NAME, "ShowCompact", None, None,
+            Gio.DBusCallFlags.NO_AUTO_START, 2000, None, done)
+
+    # ---------- avisos ----------
+
+    def show_message(self, text):
+        """Confirmação ou informação curta."""
+        self._show_toast(text)
+
+    def show_error(self, msg):
+        """Falha: ícone de alerta e mais tempo na tela."""
+        self._show_toast(_friendly_error(msg)[:100], error=True)
+
+    def _show_toast(self, text, error=False):
+        # um aviso por vez: o novo substitui o anterior em vez de entrar na fila
+        if self._toast is not None:
+            self._toast.dismiss()
+        toast = Adw.Toast(title="", timeout=5 if error else 3)
+        box = Gtk.Box(spacing=8)
+        if error:
+            box.append(Gtk.Image.new_from_icon_name("dialog-warning-symbolic"))
+        label = Gtk.Label(label=text)
+        label.set_wrap(True)
+        # sem isto o Adw espreme o texto e quebra no meio das palavras
+        label.set_natural_wrap_mode(Gtk.NaturalWrapMode.NONE)
+        label.set_width_chars(min(len(text), 26))
+        label.set_xalign(0)
+        box.append(label)
+        toast.set_custom_title(box)
+        toast.connect("dismissed", self._toast_dismissed)
+        self._toast = toast
+        self._toast_text = text
+        self.toasts.add_toast(toast)
+        # o aviso não recebe foco: sem isto o leitor de tela não o lê
+        self.announce(text, (
+            Gtk.AccessibleAnnouncementPriority.HIGH if error
+            else Gtk.AccessibleAnnouncementPriority.MEDIUM))
+
+    def _toast_dismissed(self, toast):
+        if self._toast is toast:
+            self._toast = None
 
     def _style_tabs(self, name):
         order = ["search", "queue", "library"]
@@ -225,17 +326,14 @@ class Popup(Gtk.Window):
             return
         if data.get("last_tab") in TABS:
             self._last_tab = data["last_tab"]
-        self._expanded = bool(data.get("expanded"))
-        self.backend.set_repeat(data.get("repeat", "off"))
-        self.backend.set_shuffle(bool(data.get("shuffle")))
+        # repetir/aleatório são do daemon: restaurá-los aqui apagava o que o
+        # usuário tinha escolhido no menu compacto
 
     def _save_state(self):
         try:
             write_json_atomic(self._state_file, {
                 "expanded": self._expanded,
                 "last_tab": self._last_tab,
-                "repeat": self.backend.repeat,
-                "shuffle": self.backend.shuffle,
             })
         except Exception as exc:
             print(f"ytmtray: state: {type(exc).__name__}: {exc}", file=sys.stderr)
@@ -259,14 +357,29 @@ class Popup(Gtk.Window):
         tabs_h = max(220, expanded_h - self._card_chrome() - 6)
         self.tabs_box.set_size_request(-1, tabs_h)
 
+    def _on_queue_changed(self):
+        if self._tabs:
+            self._tabs["search"].refresh_playing()
+            self._tabs["library"].detail.refresh_playing()
+        # fila oculta não reconstrói linhas: refresh acontece ao mostrar a aba
+        if self._tabs and self.stack.get_visible_child_name() == "queue":
+            self._tabs["queue"].refresh()
+
     def _on_tab_changed(self):
         name = self.stack.get_visible_child_name()
-        if name not in TABS:
+        # preparado e escondido: busca de playlists e fila ficam para o show
+        if name not in TABS or self._prepared:
             return
         if self._shown_tab == "library" and name != "library":
             self.tab("library").on_hidden()
         self._shown_tab = name
         self._last_tab = name
+        if name == "queue":
+            # idle: não atrasa o present() de quem abre já na aba Fila
+            GLib.idle_add(lambda: (
+                self._tabs["queue"].refresh(),
+                self._tabs["queue"].scroll_to_current(),
+                False)[-1])
         if name == "library":
             self.tab("library").on_shown()
         self._style_tabs(name)
@@ -278,8 +391,6 @@ class Popup(Gtk.Window):
         if tab in TABS:
             self._last_tab = tab
         self._expanded = bool(on)
-        # mini antes de medir: o topo encolhe junto com a expansão
-        self.player_bar.set_expanded(on)
         if self._tabs and self.stack.get_visible_child_name() != self._last_tab:
             self.stack.set_visible_child_name(self._last_tab)
         self._style_tabs(self._last_tab)
@@ -303,9 +414,6 @@ class Popup(Gtk.Window):
     def _focus_search(self):
         self.tab("search").focus_entry()
         return False
-
-    def toggle_expanded(self):
-        self.set_expanded(not self._expanded)
 
     def _open_tab(self, name):
         if self._expanded:
@@ -477,10 +585,11 @@ class Popup(Gtk.Window):
             surface.queue_render()
 
     def _card_chrome(self):
-        """Altura fora do conteúdo: margens do card + body + mini player + spacing."""
+        """Altura fora do conteúdo: margens do card + body + player + spacing."""
         card = self.get_child()
         margens = card.get_margin_top() + card.get_margin_bottom()
-        return margens + 20 + 40 + 10
+        player = self.player_bar.measure(Gtk.Orientation.VERTICAL, POPUP_W - 20)
+        return margens + 20 + player.natural + 10
 
     # ---------- janela ----------
 
@@ -521,10 +630,7 @@ class Popup(Gtk.Window):
         from gi.repository import Gdk as _Gdk
 
         if keyval == _Gdk.KEY_Escape:
-            if self._expanded:
-                self.set_expanded(False)
-            else:
-                self.hide_popup()
+            self.hide_popup()
             return True
         if (state & _Gdk.ModifierType.CONTROL_MASK) and keyval in (
             _Gdk.KEY_f, _Gdk.KEY_F
@@ -532,6 +638,13 @@ class Popup(Gtk.Window):
             self.set_expanded(True, tab="search", focus=True)
             return True
         return False
+
+    def prepare(self):
+        """Adianta tudo que o clique esperaria, sem mostrar nem usar a rede."""
+        self._prepared = True
+        self._ensure_tabs()
+        self._restore_state()
+        self.realize()
 
     def show_popup(self):
         self._shown_mono = GLib.get_monotonic_time()
@@ -546,6 +659,9 @@ class Popup(Gtk.Window):
         # aplica estado/tamanho final ANTES do primeiro present() para não
         # redimensionar depois do map (o que fazia o Mutter recentralizar)
         self._restore_state()
+        if self._prepared:
+            self._prepared = False
+            self._on_tab_changed()
         self.present()
         if self._layer:
             self._layer.set_keyboard_mode(self, self._layer.KeyboardMode.ON_DEMAND)
@@ -558,6 +674,21 @@ class Popup(Gtk.Window):
         except Exception:
             return False
 
+    def _keeps_open(self):
+        """Popover aberto ou arraste na fila tiram o foco: não é clique fora."""
+        if self._tabs and self._tabs["queue"].dragging:
+            return True
+        stack = [self]
+        while stack:
+            w = stack.pop()
+            if isinstance(w, Gtk.Popover) and w.get_visible():
+                return True
+            child = w.get_first_child()
+            while child is not None:
+                stack.append(child)
+                child = child.get_next_sibling()
+        return False
+
     def _on_active_changed(self, *_):
         if self._is_focused():
             self._was_active = True
@@ -566,6 +697,8 @@ class Popup(Gtk.Window):
             return
         # graça pós-abertura: o compositor pode ativar/desativar no present
         if GLib.get_monotonic_time() - self._shown_mono < 300_000:
+            return
+        if self._keeps_open():
             return
         self.hide_popup()
 
@@ -577,6 +710,8 @@ class Popup(Gtk.Window):
             self._was_active = True
             return True
         if self._was_active and GLib.get_monotonic_time() - self._shown_mono >= 300_000:
+            if self._keeps_open():
+                return True
             self.hide_popup()
             return False
         return True
@@ -588,7 +723,14 @@ class Popup(Gtk.Window):
         self.hide()
         if self._layer:
             self._layer.set_keyboard_mode(self, self._layer.KeyboardMode.NONE)
-        if self._on_hide is not None:
+        if self._to_compact:
+            self._to_compact = False
+            self._was_active = False
+            if self._shown_tab == "library":
+                self.tab("library").on_hidden()
+            self._prepared = True
+            self._on_rest()
+        elif self._on_hide is not None:
             self._on_hide()
 
     def toggle(self):
