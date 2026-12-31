@@ -89,6 +89,22 @@ def _playlist_info(item: dict) -> dict:
     }
 
 
+def _seconds_from_length(length) -> int:
+    if not isinstance(length, str):
+        return 0
+    parts = length.split(":")
+    if len(parts) not in (2, 3) or not all(p.isascii() and p.isdigit() for p in parts):
+        return 0
+    nums = [int(p) for p in parts]
+    if nums[-1] >= 60 or len(parts[-1]) != 2:
+        return 0
+    if len(nums) == 2:
+        return nums[0] * 60 + nums[1]
+    if nums[1] >= 60 or len(parts[1]) != 2:
+        return 0
+    return nums[0] * 3600 + nums[1] * 60 + nums[2]
+
+
 def _track_from_api(item: dict) -> Track:
     artists = item.get("artists") or []
     artist = ", ".join(a.get("name", "") for a in artists if isinstance(a, dict))
@@ -100,12 +116,15 @@ def _track_from_api(item: dict) -> Track:
     album_id = album.get("id", "") if isinstance(album, dict) else ""
     # itens da rádio (get_watch_playlist) usam "thumbnail" (lista ou string)
     thumbs = item.get("thumbnails") or item.get("thumbnail") or []
+    duration = int(item.get("duration_seconds") or 0)
+    if not duration:
+        duration = _seconds_from_length(item.get("length"))
     return Track(
         video_id=item.get("videoId") or "",
         title=item.get("title") or "?",
         artist=artist,
         album=album_name,
-        duration=int(item.get("duration_seconds") or 0),
+        duration=duration,
         thumbnail=_largest_thumb(thumbs),
         artist_id=artist_id,
         album_id=album_id,

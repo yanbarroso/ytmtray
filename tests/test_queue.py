@@ -370,6 +370,33 @@ class QueueOrderTest(unittest.TestCase):
         loop.run()
         self.assertEqual([t.title for t in b.queue], ["t0", "x", "r1", "r2"])
 
+    def test_play_radio_soma_duracoes_derivadas_de_length(self):
+        b = Backend()
+        b._play_index = lambda i: None
+
+        class _YT:
+            def get_watch_playlist(self, **_kw):
+                return {"tracks": [
+                    {"videoId": "r1", "title": "r1", "length": "3:07"},
+                    {"videoId": "r2", "title": "r2", "length": "1:02:03"},
+                ]}
+
+        b.ytm.ensure_yt = lambda: _YT()
+        b.play_radio(Track("v0", "t0", duration=10))
+        loop = GLib.MainLoop()
+
+        def esperar():
+            if len(b.queue) >= 3:
+                loop.quit()
+                return False
+            return True
+
+        GLib.timeout_add(20, esperar)
+        GLib.timeout_add_seconds(2, lambda: (loop.quit(), False)[-1])
+        loop.run()
+        self.assertEqual([t.video_id for t in b.queue], ["v0", "r1", "r2"])
+        self.assertEqual(b.queue_duration, 10 + 187 + 3723)
+
     def test_lista_da_fila_segue_a_ordem_real(self):
         import gi
 

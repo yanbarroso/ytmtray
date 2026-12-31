@@ -37,6 +37,33 @@ class TrackParseTest(unittest.TestCase):
         self.assertEqual(_track_from_api({"videoId": "d"}).thumbnail, "")
 
 
+class TrackLengthTest(unittest.TestCase):
+    def test_length_deriva_duracao(self):
+        self.assertEqual(
+            _track_from_api({"videoId": "a", "length": "3:07"}).duration, 187
+        )
+        self.assertEqual(
+            _track_from_api({"videoId": "b", "length": "1:02:03"}).duration, 3723
+        )
+
+    def test_duration_seconds_prevalece_sobre_length(self):
+        track = _track_from_api(
+            {"videoId": "c", "duration_seconds": 99, "length": "3:07"}
+        )
+        self.assertEqual(track.duration, 99)
+
+    def test_length_invalido_ou_ausente_zera_sem_excecao(self):
+        for item in (
+            {"videoId": "d"},
+            {"videoId": "e", "length": ""},
+            {"videoId": "f", "length": None},
+            {"videoId": "g", "length": "abc"},
+            {"videoId": "h", "length": "3:7x"},
+        ):
+            with self.subTest(item=item):
+                self.assertEqual(_track_from_api(item).duration, 0)
+
+
 class AuthArgsTest(unittest.TestCase):
     def test_from_curl(self):
         curl = "curl 'https://music.youtube.com' -H 'cookie: SID=1' -H 'x-goog: a'"
