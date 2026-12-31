@@ -1,3 +1,4 @@
-# Ferramentas de desenvolvimento (testes e lint). Runtime fica em requirements.txt.
+# Ferramentas de desenvolvimento (testes, lint e tipos). Runtime fica em requirements.txt.
 ruff==0.17.7
 pytest==9.2.0
+mypy==2.5.0
