@@ -75,10 +75,16 @@ class DiskCoverCache:
 
     def load(self, name: str) -> bytes | None:
         try:
-            with open(self.path_for(name), "rb") as fh:
-                return fh.read()
+            path = self.path_for(name)
+            with open(path, "rb") as fh:
+                data = fh.read()
         except (OSError, ValueError):
             return None
+        try:
+            os.utime(path)
+        except OSError:
+            pass
+        return data
 
     @staticmethod
     def _mtime(path: str) -> float:
