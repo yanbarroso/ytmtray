@@ -825,6 +825,20 @@ class DiskCoverCacheTest(unittest.TestCase):
             self.assertEqual(sorted(os.listdir(d)), ["cover-b.img", "cover-c.img"])
             self.assertEqual(cache.load("cover-b.img"), b"b")
 
+    def test_leitura_recente_protege_capa_da_poda(self):
+        from ytmtray.storage import DiskCoverCache
+
+        with tempfile.TemporaryDirectory() as d:
+            cache = DiskCoverCache(d, "cover-*.img", 2)
+            cache.store("cover-a.img", b"a")
+            os.utime(os.path.join(d, "cover-a.img"), (1000, 1000))
+            cache.store("cover-b.img", b"b")
+            os.utime(os.path.join(d, "cover-b.img"), (2000, 2000))
+            self.assertEqual(cache.load("cover-a.img"), b"a")
+            cache.store("cover-c.img", b"c")
+            self.assertEqual(sorted(os.listdir(d)), ["cover-a.img", "cover-c.img"])
+            self.assertEqual(cache.load("cover-a.img"), b"a")
+
     def test_falha_de_io_vira_none(self):
         from ytmtray.storage import DiskCoverCache
 
