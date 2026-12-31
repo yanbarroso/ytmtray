@@ -27,5 +27,5 @@ Preconditions: uma faixa tocando, como em [buscar.md](buscar.md).
 
 ## Gotchas
 
-- `Anterior` com mais de alguns segundos tocados pode voltar ao começo da faixa em vez de trocar.
+- `Anterior` sempre troca de faixa; na primeira da fila, não faz nada.
 - Sem nada tocando, os três botões aparecem como `desativado`.
