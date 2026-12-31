@@ -432,6 +432,8 @@ class SearchTab(Gtk.Box):
 
         items = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=2)
         for name, pid, _count in self._library().playlists:
+            if pid == "LM":
+                continue  # curtidas: é o botão do coração, não aceita adicionar
             items.append(self._menu_button(
                 name, lambda p=pid: (pop.popdown(), self._add_to_playlist(p, track))))
         scroll = Gtk.ScrolledWindow()

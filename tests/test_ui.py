@@ -666,6 +666,8 @@ class SecondaryClickMenuTest(unittest.TestCase):
         gesture = mock.Mock()
         gesture.get_widget.return_value = bar
         bar._on_track_secondary(gesture, 1, 5, 5)
+        # o corpo nasce no "show" do popover, igual ao do botão ⋯
+        bar._build_track_menu(pop)
         self.assertEqual(seen, [track])
         pop.set_child.assert_called_once()
         pop.popup.assert_called_once_with()

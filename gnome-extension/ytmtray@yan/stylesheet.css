@@ -70,12 +70,43 @@
   background-color: rgba(255, 255, 255, 0.20);
 }
 
+.ytm-pl-box {
+  margin-top: 10px;
+  padding-top: 8px;
+  border-top: 1px solid rgba(255, 255, 255, 0.12);
+}
+
+.ytm-pl-title {
+  font-weight: bold;
+  padding: 0 8px 4px 8px;
+}
+
+.ytm-pl-scroll {
+  max-height: 176px;
+}
+
+.ytm-pl-item {
+  border-radius: 8px;
+  padding: 7px 8px;
+  color: #ffffff;
+}
+
+.ytm-pl-item:hover {
+  background-color: rgba(255, 255, 255, 0.12);
+}
+
+.ytm-pl-message {
+  padding: 7px 8px;
+  color: rgba(255, 255, 255, 0.65);
+}
+
 .ytm-vol-btn {
   color: rgba(255, 255, 255, 0.65);
 }
 
 /* o Shell só desenha box-shadow inset se houver fundo */
 .ytm-text-btn:focus,
+.ytm-pl-item:focus,
 .ytm-flat-btn:focus,
 .ytm-slider-focus {
   background-color: rgba(255, 255, 255, 0.08);
@@ -115,6 +146,7 @@
 }
 
 .ytm-text-btn:focus,
+.ytm-pl-item:focus,
 .ytm-menu-btn:focus,
 .ytm-flat-btn:focus,
 .ytm-slider-focus {

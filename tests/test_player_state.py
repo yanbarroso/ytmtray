@@ -549,6 +549,34 @@ class PlayerHeaderTest(unittest.TestCase):
         self.assertTrue(all(w.get_sensitive() for w in self.botoes))
         self.assertTrue(all(w.is_ancestor(self.bar) for w in self.botoes))
 
+    def test_menu_da_faixa_atual_segue_a_faixa(self):
+        from ytmtray.ui.player import PlayerBar
+
+        feitos = []
+        bar = PlayerBar(
+            self.b, on_open_tab=lambda *_: None,
+            on_track_menu=lambda t, _pop: feitos.append(t.video_id) or Gtk.Box())
+        bar._tick()
+        self.assertFalse(bar.more_btn.get_sensitive())
+        for vid in ("a", "b"):
+            self.b.queue, self.b.index = [Track(vid, vid)], 0
+            bar._tick()
+            self.assertTrue(bar.more_btn.get_sensitive())
+            bar._build_track_menu(bar.more_btn.get_popover())
+        self.assertEqual(feitos, ["a", "b"])
+
+    def test_setinha_do_compacto_funciona_sem_faixa(self):
+        from ytmtray.ui.player import PlayerBar
+
+        volta = mock.Mock()
+        bar = PlayerBar(self.b, on_open_tab=lambda *_: None, on_compact=volta)
+        # escondida até a extensão responder
+        self.assertFalse(bar.compact_btn.get_visible())
+        bar._tick()
+        self.assertTrue(bar.compact_btn.get_sensitive())
+        bar.compact_btn.emit("clicked")
+        volta.assert_called_once_with()
+
     def test_ficar_sem_faixa_limpa_o_curtir_sem_descurtir(self):
         self.b.queue, self.b.index = [Track("a", "A")], 0
         self.b.is_liked = lambda _v: True
