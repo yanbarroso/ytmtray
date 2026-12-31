@@ -359,6 +359,30 @@ class PopupBugsTest(unittest.TestCase):
         library.playlists = [("Estrada", "P1", "2"), ("Treino", "P2", "3")]
         return library
 
+    def test_preparar_nao_usa_a_rede_e_mostrar_busca(self):
+        from ytmtray.ui import Popup
+
+        pedidos = []
+        self.b.auth = True
+        self.b.check_auth = lambda _done: None
+        self.b.playlists_cached = lambda: []
+        self.b.refresh_playlists = lambda _done: pedidos.append(1)
+        with tempfile.TemporaryDirectory() as tmp:
+            estado = os.path.join(tmp, "state.json")
+            with open(estado, "w") as fh:
+                json.dump({"last_tab": "library"}, fh)
+            popup = Popup(None, self.b, state_file=estado)
+            popup.prepare()
+            self.assertEqual(popup.stack.get_visible_child_name(), "library")
+            self.assertFalse(popup.get_visible())
+            self.assertEqual(pedidos, [])
+            with mock.patch.object(popup, "present"):
+                popup.show_popup()
+            self.assertEqual(pedidos, [1])
+            GLib.source_remove(popup._focus_id)
+            popup._focus_id = 0
+            popup.destroy()
+
     def test_sem_resultado_repete_o_termo(self):
         self.search._query = "zzz"
         self.search._set_results([])

@@ -13,6 +13,10 @@ duração total, drag and drop e ações no menu ⋯; Playlists
 com login verificado. Conteúdo de cada aba é construído só na primeira
 abertura; altura limitada a 70% da tela com rolagem interna.
 
+Ao abrir o menu compacto, a extensão pede ao daemon para deixar o popup pronto e
+escondido; o clique só o mostra. Sem uso, esse processo encerra em 60 s. Com um
+daemon que não conhece o pedido, o popup abre do jeito normal, só mais devagar.
+
 Atalhos: **Ctrl+F** foca a busca; **Esc** fecha. `expanded` e `last_tab` ficam em `~/.config/ytmtray/state.json`; `repeat`, `shuffle`
 e a última música são do daemon e ficam em `player-state.json`, na mesma pasta.
 Ao reiniciar, a última música volta pausada. Ao tocar uma música da busca, o app monta a fila com as sugestões

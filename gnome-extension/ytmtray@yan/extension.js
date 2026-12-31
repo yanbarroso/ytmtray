@@ -26,6 +26,8 @@ const PANEL_PATH = '/dev/yan/ytmtray/Panel';
 const PANEL_XML = `<node><interface name="${PANEL}">
   <method name="ShowCompact"/>
 </interface></node>`;
+// pré-carga que não apareceu nesse tempo falhou
+const PRELOAD_WAIT_MS = 5000;
 const POPUP_W = 360;
 // base do painel + 6px: é o vão que o BoxPointer do shell deixa nos popups
 // (Yaru: -boxpointer-gap 4px + -arrow-rise do menu); 4px ficava 2px alto
@@ -77,6 +79,9 @@ class YtmIndicator extends PanelMenu.Button {
         this._liked = false;
         this._plFor = null;
         this._plToken = 0;
+        this._appUp = false;
+        this._preloadUntil = 0;
+        this._wantPopup = 0;
 
         this._box = new St.BoxLayout({
             style_class: 'panel-status-indicators-box',
@@ -114,6 +119,24 @@ class YtmIndicator extends PanelMenu.Button {
             Gio.BusNameWatcherFlags.NONE,
             () => { if (!this._destroyed) this._update(); },
             () => { if (!this._destroyed) this._update(); });
+
+        // processo do popup: visível ou pré-carregado e escondido
+        this._appWatchId = Gio.bus_watch_name(
+            Gio.BusType.SESSION,
+            APP,
+            Gio.BusNameWatcherFlags.NONE,
+            () => {
+                this._appUp = true;
+                this._preloadUntil = 0;
+                if (this._cancelWantPopup())
+                    this._activateApp();
+            },
+            () => {
+                this._appUp = false;
+                // o expandido acabou de fechar e o compacto ficou aberto
+                if (!this._destroyed && this.menu.isOpen)
+                    this._preloadApp();
+            });
 
         // janela nova (app abrindo): esconde, posiciona após o 1º frame e mostra
         this._winCreatedId = global.display.connect('window-created', (_d, win) => {
@@ -721,6 +744,8 @@ class YtmIndicator extends PanelMenu.Button {
             if (open) {
                 // só um dos dois aberto: o popup encerra e reabre limpo
                 this._findPopupWindow()?.delete(global.get_current_time());
+                this._cancelWantPopup();
+                this._preloadApp();
                 this._poll();
                 if (!this._seekTimer) {
                     this._seekTimer = GLib.timeout_add(
@@ -926,9 +951,48 @@ class YtmIndicator extends PanelMenu.Button {
         }
     }
 
+    // Sobe o popup escondido enquanto o usuário está no compacto. Quem lança é
+    // o daemon: criar processo daqui trava o Shell por uns 30 ms.
+    _preloadApp() {
+        const agora = GLib.get_monotonic_time();
+        if (this._appUp || agora < this._preloadUntil)
+            return;
+        this._preloadUntil = agora + PRELOAD_WAIT_MS * 1000;
+        this._ipcCall('__preload_popup__', [], (_res, err) => {
+            if (!err || this._destroyed)
+                return;
+            // daemon fora do ar ou antigo: segue a abertura normal
+            this._preloadUntil = 0;
+            if (this._cancelWantPopup())
+                this._activateApp();
+        });
+    }
+
+    _cancelWantPopup() {
+        if (!this._wantPopup)
+            return false;
+        GLib.source_remove(this._wantPopup);
+        this._wantPopup = 0;
+        return true;
+    }
+
     _activateApp() {
         if (this._destroyed)
             return;
+        const falta = this._preloadUntil - GLib.get_monotonic_time();
+        if (!this._appUp && falta > 0) {
+            // clicou antes de a pré-carga terminar: abre assim que ela surgir,
+            // em vez de lançar um segundo processo
+            if (!this._wantPopup) {
+                this._wantPopup = GLib.timeout_add(
+                    GLib.PRIORITY_DEFAULT, Math.ceil(falta / 1000) + 1, () => {
+                        this._wantPopup = 0;
+                        this._activateApp();
+                        return GLib.SOURCE_REMOVE;
+                    });
+            }
+            return;
+        }
         Gio.DBus.session.call(
             APP, APP_PATH, 'org.freedesktop.Application', 'Activate',
             new GLib.Variant('(a{sv})', [{}]), null, Gio.DBusCallFlags.NONE, -1,
@@ -1220,6 +1284,11 @@ class YtmIndicator extends PanelMenu.Button {
         if (this._propsSubId) {
             Gio.DBus.session.signal_unsubscribe(this._propsSubId);
             this._propsSubId = 0;
+        }
+        this._cancelWantPopup();
+        if (this._appWatchId) {
+            Gio.bus_unwatch_name(this._appWatchId);
+            this._appWatchId = 0;
         }
         if (this._watcherId) {
             Gio.bus_unwatch_name(this._watcherId);

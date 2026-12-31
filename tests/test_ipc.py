@@ -209,6 +209,14 @@ class IpcIntegrationTest(unittest.TestCase):
         result = _run_with_main(lambda: self.client.call("is_liked", "v1"))
         self.assertTrue(result)
 
+    def test_pre_carga_so_existe_se_o_daemon_oferecer(self):
+        with self.assertRaises(RuntimeError):
+            _run_with_main(lambda: self.client.call("__preload_popup__"))
+        pedidos = []
+        self.server._on_preload = lambda: pedidos.append(1)
+        _run_with_main(lambda: self.client.call("__preload_popup__"))
+        self.assertEqual(pedidos, [1])
+
     def test_callback_async_chega_no_drain(self):
         recebidos = []
 
@@ -448,6 +456,17 @@ class RemoteBackendTest(unittest.TestCase):
         self.assertEqual(remote.repeat, "off")
         self.assertFalse(remote.shuffle)
         self.assertTrue(remote.auth)
+
+    def test_sair_do_modo_ocioso_poe_a_fila_em_dia(self):
+        remote = self._make_remote()
+        _run_with_main(lambda: remote.set_idle(True))
+        self.stub.index = 1
+        self.server._broadcast({"type": "queue-changed"})
+        time.sleep(0.05)
+        self.assertEqual(remote.current_index, 0)
+        _run_with_main(lambda: remote.set_idle(False))
+        self.assertEqual(remote.current_index, 1)
+        self.assertTrue(remote.alive)
 
     def test_next_muta_stub_e_atualiza_cache(self):
         self.stub.index = 0
