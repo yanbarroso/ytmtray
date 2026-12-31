@@ -383,6 +383,26 @@ class PopupBugsTest(unittest.TestCase):
             popup._focus_id = 0
             popup.destroy()
 
+    def test_voltar_ao_compacto_descansa_em_vez_de_encerrar(self):
+        p = self.popup
+        p._on_rest, p._on_hide = mock.Mock(), mock.Mock()
+        app = mock.Mock()
+        with mock.patch.object(p, "get_visible", return_value=True), \
+                mock.patch.object(p, "get_application", return_value=app):
+            p._to_compact = True
+            self.assertTrue(p._on_close_request())
+        p._on_rest.assert_called_once_with()
+        self.assertTrue(p._prepared)
+        # o pedido de fechar pode chegar depois da perda de foco
+        with mock.patch.object(p, "get_visible", return_value=False), \
+                mock.patch.object(p, "get_application", return_value=app):
+            self.assertTrue(p._on_close_request())
+        app.quit.assert_not_called()
+        p._on_hide.assert_not_called()
+        # fechar de outro jeito continua encerrando
+        p.hide_popup()
+        p._on_hide.assert_called_once_with()
+
     def test_sem_resultado_repete_o_termo(self):
         self.search._query = "zzz"
         self.search._set_results([])

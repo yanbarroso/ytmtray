@@ -134,18 +134,23 @@ class Application(Adw.Application):
             self.backend = RemoteBackend()
             self._popup = Popup(self, self.backend)
             self._popup._on_hide = self.quit
+            self._popup._on_rest = self._rest
             # --hidden: a extensão pede ao abrir o compacto; o clique só mostra
             if self._start_hidden:
                 self._popup.prepare()
-                self.backend.set_idle(True)
-                self._preload_until = time.monotonic() + PRELOAD_TTL_S
-                self._preload_id = GLib.timeout_add_seconds(2, self._preload_tick)
+                self._rest()
             else:
                 self._show_popup()
             if self._autoplay_query:
                 self._autoplay(self._autoplay_query)
         else:
             self._toggle_from_activate()
+
+    def _rest(self):
+        """Popup pronto e escondido, à espera do próximo clique."""
+        self.backend.set_idle(True)
+        self._preload_until = time.monotonic() + PRELOAD_TTL_S
+        self._preload_id = GLib.timeout_add_seconds(2, self._preload_tick)
 
     def _preload_tick(self):
         """Escondido e sem uso, ou sem daemon, não vale a memória: encerra."""

@@ -29,6 +29,10 @@ const PANEL_XML = `<node><interface name="${PANEL}">
 // pré-carga que não apareceu nesse tempo falhou
 const PRELOAD_WAIT_MS = 5000;
 const POPUP_W = 360;
+// centro da setinha do popup: distância da borda direita e do topo da janela
+// (margem 10 e botão de 34 no GTK; margem 10 e metade da capa de 48)
+const ARROW_RIGHT = 28;
+const ARROW_TOP = 34;
 // base do painel + 6px: é o vão que o BoxPointer do shell deixa nos popups
 // (Yaru: -boxpointer-gap 4px + -arrow-rise do menu); 4px ficava 2px alto
 const POPUP_GAP = 6;
@@ -82,6 +86,7 @@ class YtmIndicator extends PanelMenu.Button {
         this._appUp = false;
         this._preloadUntil = 0;
         this._wantPopup = 0;
+        this._arrowAt = null;
 
         this._box = new St.BoxLayout({
             style_class: 'panel-status-indicators-box',
@@ -248,6 +253,7 @@ class YtmIndicator extends PanelMenu.Button {
             this.menu.toggle();
             return true;
         case 'open-popup':
+            this._arrowAt = null;
             if (this._placeEnabled()) {
                 this._hidePopupUntilPlaced();
                 this._activateApp();
@@ -597,12 +603,13 @@ class YtmIndicator extends PanelMenu.Button {
     _buildCompactSection() {
         const section = new PopupMenu.PopupMenuSection();
         const box = new St.BoxLayout({
-            vertical: true, style: 'width: 324px; margin: 4px 12px;',
+            // com a capa de 48px, repete o cabeçalho do popup: a setinha não se move
+            vertical: true, style: 'width: 340px; margin: 3px 3px 4px 3px;',
         });
 
         const top = new St.BoxLayout({});
         this._menuCoverIcon = new St.Icon({
-            icon_name: 'audio-x-generic-symbolic', icon_size: 28,
+            icon_name: 'audio-x-generic-symbolic', icon_size: 24,
             x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER,
         });
         this._menuCoverBin = new St.Bin({
@@ -622,9 +629,14 @@ class YtmIndicator extends PanelMenu.Button {
         texts.add_child(this._menuTitle);
         texts.add_child(this._menuArtist);
         const openPopup = () => {
+            // pelo ícone: a margem CSS entra na largura do botão
+            const icon = this._expandIcon;
+            const [ax, ay] = icon.get_transformed_position();
+            const arrowAt = [ax + icon.width / 2, ay + icon.height / 2];
             if (this.menu.isOpen)
                 this.menu.toggle();
             this._doAction('open-popup');
+            this._arrowAt = arrowAt;
         };
         // só clicável sem faixa ("Busque e toque"); ver _render
         this._menuTextBtn = new St.Button({
@@ -645,8 +657,9 @@ class YtmIndicator extends PanelMenu.Button {
         this._moreBtn.set_style('margin-left: 4px;');
         top.add_child(this._moreBtn);
         const expand = this._menuIconButton('Abrir player completo',
-            'pan-down-symbolic', openPopup, 'ytm-flat-btn', 18);
-        expand.btn.set_style('margin-left: 4px;');
+            'pan-down-symbolic', openPopup, 'ytm-flat-btn', 16);
+        this._expandIcon = expand.icon;
+        expand.btn.set_style('margin-left: 4px; margin-right: 2px;');
         top.add_child(expand.btn);
         box.add_child(top);
 
@@ -1100,13 +1113,16 @@ class YtmIndicator extends PanelMenu.Button {
         const [ix] = this.get_transformed_position();
         const mon = Main.layoutManager.primaryMonitor;
         const width = rect.width || POPUP_W;
-        // alinha a borda esquerda do popup com o ícone; se passar, encosta na tela
+        const panelBottom = mon.y + Main.layoutManager.panelBox.height;
+        // vindo do compacto, a setinha de voltar cai sobre a de expandir; sem
+        // ele, alinha com o ícone. Se passar da tela, encosta na borda
+        const [left, top] = this._arrowAt
+            ? [this._arrowAt[0] - width + ARROW_RIGHT, this._arrowAt[1] - ARROW_TOP]
+            : [ix - 8, panelBottom + POPUP_GAP];
         const x = Math.min(
-            Math.max(mon.x + 4, Math.round(ix - 8)),
+            Math.max(mon.x + 4, Math.round(left)),
             mon.x + mon.width - width - 4);
-        const y = Math.max(
-            mon.y,
-            Math.round(mon.y + Main.layoutManager.panelBox.height + POPUP_GAP));
+        const y = Math.max(panelBottom, Math.round(top));
         win.move_frame(true, x, y);
         actor.opacity = 255;
         return true;

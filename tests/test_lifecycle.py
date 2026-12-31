@@ -64,6 +64,7 @@ class _FakeApp:
         pass
 
     _show_popup = Application._show_popup
+    _rest = Application._rest
     _preload_tick = Application._preload_tick
     _toggle_from_activate = Application._toggle_from_activate
 
