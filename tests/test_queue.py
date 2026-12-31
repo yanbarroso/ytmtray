@@ -65,6 +65,15 @@ class QueueLogicTest(unittest.TestCase):
         self.b.play_next(3)
         self.assertEqual(self.b.queue[2].title, "t3")
 
+    def test_play_next_com_atual_na_ultima_move_para_o_fim(self):
+        self.b.queue = [Track("a", "A"), Track("b", "B"), Track("c", "C")]
+        self.b.index = 2
+        self.b.play_next(0)
+        self.assertEqual([t.title for t in self.b.queue], ["B", "C", "A"])
+        self.assertEqual(self.b.queue[self.b.index].title, "C")
+        proxima = self.b._next_index(wrap=False)
+        self.assertEqual(self.b.queue[proxima].title, "A")
+
     def test_next_wrap(self):
         self.b.index = 3
         self.assertIsNone(self.b._next_index(wrap=False))

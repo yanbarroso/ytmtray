@@ -686,7 +686,7 @@ class Backend(GObject.Object):
         if not (0 <= index < len(self.queue)) or index == self.index:
             return
         dst = min(self.index + 1, len(self.queue) - 1)
-        if index < dst:
+        if index < dst and self.index != len(self.queue) - 1:
             dst -= 1
         self.move(index, dst)
 
