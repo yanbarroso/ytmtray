@@ -276,7 +276,10 @@ class SearchTab(Gtk.Box):
         self.detail_header.focus_back()
         self._detail_tracks = []
         show_loading(self.detail_list)
-        cb = lambda res, t=token: self._show_detail(res, t)
+
+        def cb(res):
+            self._show_detail(res, token)
+
         if kind == "artist":
             self.backend.artist_tracks(browse_id, cb)
         else:

@@ -20,11 +20,11 @@ from .core.streams import StreamResolver, _ytdlp_path
 from .core.ytm import Track, YtmLibrary
 from .storage import (
     BROWSER_JSON,
-    CONFIG_DIR as CONFIG_DIR,
     DiskCoverCache,
     read_json_dict,
     write_json_atomic,
 )
+from .storage import CONFIG_DIR as CONFIG_DIR
 
 
 def _log_tech(context: str, exc: Exception):
